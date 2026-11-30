@@ -2,6 +2,7 @@
 # Demo catalog for Playground | Apply CaC survey (playground_demos multiselect).
 # Keys are human-facing demo names; values list the AAP objects to create.
 # Supporting credentials / inventories / EEs are still derived from the JTs.
+# Optional keys: job_templates (required for most demos), workflows, schedules.
 playground_demo_catalog:
   "AAP Connectivity":
     job_templates:
@@ -15,6 +16,14 @@ playground_demo_catalog:
   "Download Collection Tarball":
     job_templates:
       - "Demo | Download Collection Tarball"
+  "EDA Activation Monitor":
+    job_templates:
+      - "Demo | EDA Activation Monitor"
+    schedules:
+      - "Demo | EDA Activation Monitor | Hourly"
+  "EE Builder":
+    job_templates:
+      - "Demo | EE Builder | Build EE"
   "Forks and Async":
     job_templates:
       - "Demo | Forks and Async"

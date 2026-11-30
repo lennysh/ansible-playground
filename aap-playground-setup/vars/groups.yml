@@ -1,0 +1,10 @@
+---
+# Inventory groups. playbook.yml keeps only groups whose inventory is needed
+# by the selected demos.
+controller_groups:
+  # Demo | EE Builder: build_ee.yml runs against hosts: ee_builders
+  - name: ee_builders
+    description: "Hosts that build EEs (here: the job container, via localhost)"
+    inventory: "{{ playground_ee_builder_inventory_name }}"
+    hosts:
+      - localhost

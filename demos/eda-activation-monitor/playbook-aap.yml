@@ -1,0 +1,5 @@
+---
+# AAP version — attach Red Hat Ansible Automation Platform credential (OAuth token
+# required for ansible.eda through AAP 2.5+ Gateway). Survey vars feed the imported
+# playbook; schedule the JT hourly (or tighter) for weekend Azure maintenance gaps.
+- ansible.builtin.import_playbook: playbook.yml

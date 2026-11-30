@@ -70,6 +70,9 @@ Optional credential / EE overrides (**initial create only** — credentials use
 | `playground_vmware_password` | VMware vSphere credential password |
 | `playground_offline_token` | Hub / offline-token credential |
 | `playground_ee_registry` | Registry prefix for Kerberos / WinRM EE images |
+| `playground_ee_builder_registry_credentials` | EE Builder Secrets: registry credentials **YAML text** (`host: {username: …, password: …}`) |
+| `playground_ee_builder_hub_token` | EE Builder Secrets: Private Automation Hub token |
+| `playground_ee_builder_galaxy_tokens` | EE Builder Galaxy Tokens: **YAML text** (`rh_console: …`) |
 
 ```bash
 cp aap-playground-setup/extra_vars.example.yml /tmp/playground-cac-extra.yml
@@ -87,11 +90,12 @@ shells use `state: exists` so later runs do not overwrite UI edits.
 | Object | Notes |
 |--------|-------|
 | Organization | `Lenny's Ansible Playground` (always) |
-| Project | This git repo (always) |
-| Inventories | Localhost always; fake-hosts / Windows only if selected demos need them |
-| Credentials | AAP always; Machine / Satellite / Offline Token / VMware only if selected demos need them (`state: exists`) |
+| Projects | This git repo (always); [ansible-ee-playground](https://github.com/lennysh/ansible-ee-playground) only with **EE Builder** |
+| Inventories | Localhost always; fake-hosts / Windows / EE Builder only if selected demos need them |
+| Groups | `ee_builders` (EE Builder inventory) only with **EE Builder** |
+| Credentials | AAP always; Machine / Satellite / Offline Token / VMware / EE Builder Secrets / EE Builder Galaxy Tokens only if selected demos need them (`state: exists`) |
 | Credential type | Custom types only when a kept credential uses them |
-| Execution environments | Kerberos / WinRM images only if those demos are selected |
+| Execution environments | Kerberos / WinRM / ee-builder images only if those demos are selected |
 | Job templates | Setup JT always + selected `Demo \| …` surveys |
 
 Selection filtering: `playbook.yml` derives supporting objects from each
@@ -100,3 +104,34 @@ selected JT (plus `playground_always_*` / optional `playground_demo_deps` in
 
 Dynamic-inventory demos, `demos/lint-noqa`, and unfinished stubs are not given
 job templates.
+
+## EE Builder demo
+
+**`Demo | EE Builder | Build EE`** builds (and pushes) one Execution
+Environment from [ansible-ee-playground](https://github.com/lennysh/ansible-ee-playground)
+**inside** the `ee-builder-rhel9` EE: no builder VM, and no AAP *Container
+Run Options* changes on VM-based execution nodes. The playbook
+(`build_ee.yml`) and EE definitions live in that repo. See its
+`docs/ee-builder-ee.md`.
+
+Before the first launch:
+
+1. **Build and push the builder EE** from ansible-ee-playground
+   (`build_ee.yml -e ee_file=ee_definitions/ansible-automation-platform-27/ee-builder-rhel9_v1.0.0.yml`)
+   to `playground_ee_builder_image` (`vars/bootstrap.yml`). If that
+   repository is private, add a registry credential to the
+   `ee-builder-rhel9` EE in AAP.
+2. **ansible-ee-playground settings**: in its `config/settings.yml`, set the
+   `hub:` host of the `pah` entry in `ee_galaxy_servers` (and push the change),
+   because AAP syncs the repo from GitHub.
+3. **Fill in the credentials** (created empty, `state: exists`):
+   * *Playground EE Builder Secrets*: registry credentials YAML (one entry
+     per registry host the EEs pull base images from or push to, e.g.
+     `registry.redhat.io`, `quay.io`, your PAH) + PAH token.
+   * *Playground EE Builder Galaxy Tokens*: tokens for the other galaxy
+     servers, e.g. `rh_console: <console.redhat.com offline token>`.
+     Optional: servers without a token are used anonymously.
+
+The survey's EE file list is `playground_ee_builder_definitions` in
+[`vars/bootstrap.yml`](vars/bootstrap.yml). Update it when files are added
+in ansible-ee-playground, then re-run **Playground | Apply CaC**.

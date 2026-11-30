@@ -1,0 +1,269 @@
+---
+# Monitor EDA rulebook activations; restart any that are not healthy; email only
+# when remediations were applied.
+#
+# Auth via extra vars, env, or Red Hat Ansible Automation Platform credential:
+#   aap_hostname + aap_token   (Gateway — OAuth token required for ansible.eda)
+#   CONTROLLER_* / AAP_* env vars are accepted by ansible.eda modules
+#
+# Key vars (survey / -e):
+#   activation_names / activation_names_text — blank = all; else filter by name
+#   organization_name — optional org for restart lookups
+#   eda_healthy_statuses — statuses that do not need a restart
+#   dry_run — report only (no restart / no email for dry-run preview)
+#   eda_restart_disabled — also remediate intentionally disabled activations
+#   mail_* / smtp_* — notification (sent only when changes were made)
+- name: Monitor and remediate EDA rulebook activations
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    activation_names: []
+    activation_names_text: ""
+    organization_name: ""
+    eda_healthy_statuses:
+      - running
+      - pending
+      - starting
+    dry_run: false
+    eda_restart_disabled: false
+    mail_to: ""
+    mail_from: ""
+    mail_subject: "[AAP] EDA activation monitor — remediations applied"
+    mail_cc: ""
+    smtp_host: ""
+    smtp_port: 587
+    smtp_username: ""
+    smtp_password: ""
+    smtp_use_tls: true
+    smtp_use_ssl: false
+  tasks:
+    - name: Normalize activation name filter from survey textarea
+      ansible.builtin.set_fact:
+        eda_monitor_name_filter: >-
+          {{
+            (
+              activation_names
+              if (activation_names | default([]) | length) > 0
+              else (
+                activation_names_text
+                | default('')
+                | regex_replace(',', '\n')
+                | split('\n')
+                | map('trim')
+                | reject('equalto', '')
+                | list
+              )
+            )
+          }}
+        eda_monitor_healthy: >-
+          {{
+            eda_healthy_statuses
+            | default(['running', 'pending', 'starting'])
+            | map('lower')
+            | list
+          }}
+
+    - name: List rulebook activations from EDA / Platform Gateway
+      ansible.eda.rulebook_activation_info:
+      register: eda_activation_list
+
+    - name: Select activations in scope
+      ansible.builtin.set_fact:
+        eda_monitor_activations: >-
+          {{
+            eda_activation_list.activations
+            | default([])
+            | selectattr(
+                'name',
+                'in',
+                eda_monitor_name_filter
+              )
+            | list
+            if (eda_monitor_name_filter | length) > 0
+            else (eda_activation_list.activations | default([]))
+          }}
+
+    - name: Warn when named activations were not found
+      when:
+        - eda_monitor_name_filter | length > 0
+        - (
+            eda_monitor_name_filter
+            | difference(
+                eda_monitor_activations | map(attribute='name') | list
+              )
+            | length
+          ) > 0
+      ansible.builtin.debug:
+        msg: >-
+          Activation name(s) not found:
+          {{
+            eda_monitor_name_filter
+            | difference(
+                eda_monitor_activations | map(attribute='name') | list
+              )
+            | join(', ')
+          }}
+
+    - name: Classify each activation
+      ansible.builtin.set_fact:
+        eda_monitor_classified: "{{ eda_monitor_classified | default([]) + [_eda_row] }}"
+      vars:
+        _eda_status: "{{ (_eda_act.status | default('unknown') | string | lower) }}"
+        _eda_enabled: "{{ _eda_act.is_enabled | default(false) | bool }}"
+        _eda_bucket: >-
+          {{
+            'disabled'
+            if not (_eda_enabled | bool)
+            else (
+              'healthy'
+              if (_eda_status in eda_monitor_healthy)
+              else 'unhealthy'
+            )
+          }}
+        _eda_row:
+          name: "{{ _eda_act.name }}"
+          status: "{{ _eda_act.status | default('unknown') }}"
+          status_message: "{{ _eda_act.status_message | default('') }}"
+          is_enabled: "{{ _eda_enabled | bool }}"
+          restart_count: "{{ _eda_act.restart_count | default(0) }}"
+          bucket: "{{ _eda_bucket }}"
+          organization_id: "{{ _eda_act.organization_id | default('') }}"
+      loop: "{{ eda_monitor_activations }}"
+      loop_control:
+        loop_var: _eda_act
+        label: "{{ _eda_act.name }}"
+
+    - name: Ensure classification list exists when no activations are in scope
+      when: eda_monitor_classified is not defined
+      ansible.builtin.set_fact:
+        eda_monitor_classified: []
+
+    - name: Split classification buckets
+      ansible.builtin.set_fact:
+        eda_monitor_healthy_list: >-
+          {{ eda_monitor_classified | selectattr('bucket', 'equalto', 'healthy') | list }}
+        eda_monitor_unhealthy_list: >-
+          {{ eda_monitor_classified | selectattr('bucket', 'equalto', 'unhealthy') | list }}
+        eda_monitor_disabled_list: >-
+          {{ eda_monitor_classified | selectattr('bucket', 'equalto', 'disabled') | list }}
+        eda_monitor_remediate: >-
+          {{
+            (
+              eda_monitor_classified
+              | selectattr('bucket', 'equalto', 'unhealthy')
+              | list
+            )
+            + (
+              eda_monitor_classified
+              | selectattr('bucket', 'equalto', 'disabled')
+              | list
+              if (eda_restart_disabled | bool)
+              else []
+            )
+          }}
+        eda_monitor_changes: []
+
+    - name: Show monitor summary before remediation
+      ansible.builtin.debug:
+        msg:
+          - "Activations in scope: {{ eda_monitor_activations | length }}"
+          - "Healthy (no action): {{ eda_monitor_healthy_list | length }}"
+          - "Unhealthy (enabled, not healthy status): {{ eda_monitor_unhealthy_list | length }}"
+          - "Disabled (skipped unless eda_restart_disabled): {{ eda_monitor_disabled_list | length }}"
+          - "Remediation targets: {{ eda_monitor_remediate | length }}"
+          - "Dry run: {{ dry_run | bool }}"
+
+    - name: Remediate each target activation
+      ansible.builtin.include_tasks: tasks/remediate_one.yml
+      loop: "{{ eda_monitor_remediate }}"
+      loop_control:
+        loop_var: _remediate_item
+        label: "{{ _remediate_item.name }} ({{ _remediate_item.status }})"
+
+    - name: Render status report
+      ansible.builtin.set_fact:
+        eda_monitor_report_body: "{{ lookup('template', 'templates/report.txt.j2') }}"
+
+    - name: Show change report
+      ansible.builtin.debug:
+        msg: "{{ eda_monitor_report_body.splitlines() }}"
+
+    - name: Decide whether an email should be sent
+      ansible.builtin.set_fact:
+        eda_monitor_email_needed: >-
+          {{
+            (not (dry_run | bool))
+            and (mail_to | default('') | length) > 0
+            and (smtp_host | default('') | length) > 0
+            and (
+              (
+                eda_monitor_changes
+                | selectattr('result', 'equalto', 'changed')
+                | list
+                | length
+              ) > 0
+              or (
+                eda_monitor_changes
+                | selectattr('result', 'equalto', 'failed')
+                | list
+                | length
+              ) > 0
+            )
+          }}
+
+    - name: Send email notification when remediations were applied
+      when: eda_monitor_email_needed | bool
+      community.general.mail:
+        host: "{{ smtp_host }}"
+        port: "{{ smtp_port | int }}"
+        username: >-
+          {{
+            smtp_username
+            if (smtp_username | default('') | length) > 0
+            else omit
+          }}
+        password: >-
+          {{
+            smtp_password
+            if (smtp_password | default('') | length) > 0
+            else omit
+          }}
+        to: "{{ mail_to }}"
+        from: "{{ mail_from if (mail_from | default('') | length) > 0 else mail_to }}"
+        cc: >-
+          {{
+            mail_cc
+            if (mail_cc | default('') | length) > 0
+            else omit
+          }}
+        subject: "{{ mail_subject }}"
+        body: "{{ eda_monitor_report_body }}"
+        subtype: plain
+        secure: >-
+          {{
+            'starttls'
+            if (smtp_use_tls | bool) and not (smtp_use_ssl | bool)
+            else (
+              'never'
+              if not (smtp_use_tls | bool) and not (smtp_use_ssl | bool)
+              else 'always'
+            )
+          }}
+
+    - name: Note when email was skipped
+      when: not (eda_monitor_email_needed | bool)
+      ansible.builtin.debug:
+        msg: >-
+          {{
+            'Email skipped: dry run.'
+            if (dry_run | bool)
+            else (
+              'Email skipped: no remediations applied.'
+              if (
+                (eda_monitor_changes | selectattr('result', 'equalto', 'changed') | list | length) == 0
+                and (eda_monitor_changes | selectattr('result', 'equalto', 'failed') | list | length) == 0
+              )
+              else 'Email skipped: set mail_to and smtp_host to enable notifications.'
+            )
+          }}

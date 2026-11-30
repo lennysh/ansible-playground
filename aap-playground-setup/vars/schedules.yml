@@ -1,0 +1,13 @@
+---
+# Schedules for selected demos. Filtered by playground_demo_catalog schedules:
+# keys (same pattern as workflows). infra.aap_configuration.schedules applies
+# controller_schedules after job templates exist.
+controller_schedules:
+  - name: "Demo | EDA Activation Monitor | Hourly"
+    description: >-
+      Hourly check that EDA rulebook activations are still running; restarts
+      unhealthy ones and emails only when remediations were applied. Tighten
+      or weekend-limit the rrule in the UI for customer environments.
+    unified_job_template: "Demo | EDA Activation Monitor"
+    rrule: "DTSTART:20260101T000000Z RRULE:FREQ=HOURLY;INTERVAL=1"
+    enabled: true

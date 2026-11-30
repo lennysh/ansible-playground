@@ -407,6 +407,116 @@ controller_templates:
             - "mgmt"
 
   # ---------------------------------------------------------------------------
+  # EDA activation health (scheduled monitor + optional email)
+  # ---------------------------------------------------------------------------
+  - name: "Demo | EDA Activation Monitor"
+    description: >-
+      List EDA rulebook activations (all or selected), restart enabled ones that
+      are not healthy, and email a status report only when remediations were
+      applied. Pair with the Hourly schedule for weekend Azure maintenance gaps.
+    organization: "{{ playground_org_name }}"
+    project: "{{ playground_project_name }}"
+    playbook: demos/eda-activation-monitor/playbook-aap.yml
+    inventory: "{{ playground_inventory_name }}"
+    credentials:
+      - "{{ playground_aap_credential_name }}"
+    job_type: run
+    become_enabled: false
+    ask_credential_on_launch: true
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - question_name: Activation names (blank = all)
+          question_description: >-
+            Leave blank to monitor every rulebook activation. Otherwise list
+            activation names, one per line (commas also accepted).
+          variable: activation_names_text
+          type: textarea
+          required: false
+          default: ""
+        - question_name: Organization name
+          question_description: >-
+            Optional. Passed to ansible.eda restart lookups when activation
+            names are not unique across organizations.
+          variable: organization_name
+          type: text
+          required: false
+          default: ""
+        - question_name: Dry run
+          question_description: >-
+            Report only — do not restart activations and do not send email.
+          variable: dry_run
+          type: multiplechoice
+          required: false
+          default: "false"
+          choices:
+            - "true"
+            - "false"
+        - question_name: Restart disabled activations
+          question_description: >-
+            Also enable activations that were intentionally disabled. Default
+            skips disabled activations.
+          variable: eda_restart_disabled
+          type: multiplechoice
+          required: false
+          default: "false"
+          choices:
+            - "true"
+            - "false"
+        - question_name: Mail to
+          question_description: >-
+            Recipient(s) for the remediation report. Leave blank to skip email
+            even when changes are made. No email is sent when nothing changed.
+          variable: mail_to
+          type: text
+          required: false
+          default: ""
+        - question_name: Mail from
+          question_description: Envelope From address (defaults to Mail to when blank)
+          variable: mail_from
+          type: text
+          required: false
+          default: ""
+        - question_name: Mail subject
+          variable: mail_subject
+          type: text
+          required: false
+          default: "[AAP] EDA activation monitor — remediations applied"
+        - question_name: SMTP host
+          question_description: Required together with Mail to for change notifications
+          variable: smtp_host
+          type: text
+          required: false
+          default: ""
+        - question_name: SMTP port
+          variable: smtp_port
+          type: integer
+          required: false
+          default: 587
+          min: 1
+          max: 65535
+        - question_name: SMTP username
+          variable: smtp_username
+          type: text
+          required: false
+          default: ""
+        - question_name: SMTP password
+          variable: smtp_password
+          type: password
+          required: false
+          default: ""
+        - question_name: SMTP STARTTLS
+          variable: smtp_use_tls
+          type: multiplechoice
+          required: false
+          default: "true"
+          choices:
+            - "true"
+            - "false"
+
+  # ---------------------------------------------------------------------------
   # Inventory-dependent teaching demos
   # ---------------------------------------------------------------------------
   - name: "Demo | Hosts Advanced"
@@ -2364,3 +2474,61 @@ controller_templates:
             - "true"
             - "false"
 
+  # ---------------------------------------------------------------------------
+  # EE Builder: build + push an EE from ansible-ee-playground INSIDE the
+  # ee-builder-rhel9 EE (localhost in group ee_builders). Collections come from
+  # that repo's ee_galaxy_servers (config/settings.yml); pushes go to each EE
+  # file's destination: with the registry credentials YAML.
+  # ---------------------------------------------------------------------------
+  - name: "Demo | EE Builder | Build EE"
+    description: >-
+      Build (and push) one Execution Environment from ansible-ee-playground,
+      inside the ee-builder EE (no builder VM)
+    organization: "{{ playground_org_name }}"
+    project: "{{ playground_ee_builder_project_name }}"
+    playbook: build_ee.yml
+    inventory: "{{ playground_ee_builder_inventory_name }}"
+    execution_environment: "{{ playground_ee_builder_ee }}"
+    credentials:
+      - "{{ playground_ee_builder_secrets_credential_name }}"
+      - "{{ playground_ee_builder_galaxy_tokens_credential_name }}"
+    job_type: run
+    become_enabled: false
+    allow_simultaneous: true
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: >-
+        The filename sets the image name and version tag
+        (<ee-name>_v<version>.yml); the file's destination: sets where it is pushed.
+      spec:
+        - question_name: EE definition file
+          question_description: >-
+            File in ansible-ee-playground/ee_definitions/. New files there? Add
+            them to playground_ee_builder_definitions (vars/bootstrap.yml) and
+            re-run Playground | Apply CaC.
+          variable: ee_file
+          type: multiplechoice
+          required: true
+          default: ee_definitions/ee-demo-minimal_v1.0.0.yml
+          choices: "{{ playground_ee_builder_definitions }}"
+        - question_name: Preview only?
+          question_description: >-
+            true = only render and print the ansible-builder definition and the
+            galaxy servers - no build, no push.
+          variable: render_only
+          type: multiplechoice
+          required: true
+          default: "false"
+          choices:
+            - "true"
+            - "false"
+        - question_name: Push to registry?
+          question_description: false = build inside the job container but do not push.
+          variable: push
+          type: multiplechoice
+          required: true
+          default: "true"
+          choices:
+            - "true"
+            - "false"

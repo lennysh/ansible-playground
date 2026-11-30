@@ -84,7 +84,7 @@
             )
           }}
 
-    - name: Resolve job templates and workflows for selected demos
+    - name: Resolve job templates, workflows, and schedules for selected demos
       ansible.builtin.set_fact:
         playground_demos_selected: >-
           {{
@@ -106,6 +106,16 @@
             | unique
             | list
           }}
+        playground_schedules_selected: >-
+          {{
+            playground_demos_survey_selected
+            | map('extract', playground_demo_catalog)
+            | selectattr('schedules', 'defined')
+            | map(attribute='schedules')
+            | flatten
+            | unique
+            | list
+          }}
 
     - name: Filter controller_workflows to selected workflows
       when: controller_workflows is defined
@@ -118,6 +128,20 @@
               | list
             )
             if playground_workflows_selected | length > 0
+            else []
+          }}
+
+    - name: Filter controller_schedules to selected schedules
+      when: controller_schedules is defined
+      ansible.builtin.set_fact:
+        controller_schedules: >-
+          {{
+            (
+              controller_schedules
+              | selectattr('name', 'in', playground_schedules_selected)
+              | list
+            )
+            if playground_schedules_selected | length > 0
             else []
           }}
 
@@ -192,6 +216,27 @@
                 )
             ) | unique | list
           }}
+        playground_needed_projects: >-
+          {{
+            (
+              (playground_always_projects | default([]))
+              + (
+                  controller_templates
+                  | selectattr('project', 'defined')
+                  | map(attribute='project')
+                  | reject('equalto', none)
+                  | reject('equalto', '')
+                  | list
+                )
+              + (
+                  playground_deps_extras
+                  | selectattr('projects', 'defined')
+                  | map(attribute='projects')
+                  | flatten
+                  | list
+                )
+            ) | unique | list
+          }}
         playground_needed_ees: >-
           {{
             (
@@ -223,7 +268,7 @@
             ) | unique | list
           }}
 
-    - name: Filter credentials, inventories, hosts, and execution environments
+    - name: Filter credentials, inventories, hosts, groups, projects, and execution environments
       ansible.builtin.set_fact:
         controller_credentials: >-
           {{
@@ -241,6 +286,18 @@
           {{
             controller_hosts
             | selectattr('inventory', 'in', playground_needed_inventories)
+            | list
+          }}
+        controller_groups: >-
+          {{
+            controller_groups | default([])
+            | selectattr('inventory', 'in', playground_needed_inventories)
+            | list
+          }}
+        controller_projects: >-
+          {{
+            controller_projects
+            | selectattr('name', 'in', playground_needed_projects)
             | list
           }}
         controller_execution_environments: >-
@@ -298,12 +355,13 @@
              if playground_demos_survey_selected | length > 0
              else '(none — Setup JT only)' }}
 
-    - name: Show derived job and workflow templates
+    - name: Show derived job templates, workflows, and schedules
       when: playground_demos_survey_selected | length > 0
       ansible.builtin.debug:
         msg:
           - "Job templates ({{ playground_demos_selected | length }}): {{ playground_demos_selected | join(', ') }}"
           - "Workflow templates ({{ playground_workflows_selected | length }}): {{ playground_workflows_selected | join(', ') if playground_workflows_selected | length > 0 else '(none)' }}"
+          - "Schedules ({{ playground_schedules_selected | length }}): {{ playground_schedules_selected | join(', ') if playground_schedules_selected | length > 0 else '(none)' }}"
 
     - name: Show supporting objects derived from selection
       ansible.builtin.debug:
@@ -312,6 +370,8 @@
           - "Credential types: {{ controller_credential_types | map(attribute='name') | list }}"
           - "Inventories: {{ controller_inventories | map(attribute='name') | list }}"
           - "Hosts: {{ controller_hosts | map(attribute='name') | list }}"
+          - "Groups: {{ controller_groups | map(attribute='name') | list }}"
+          - "Projects: {{ controller_projects | map(attribute='name') | list }}"
           - "Execution environments: {{ controller_execution_environments | map(attribute='name') | list }}"
 
     - name: Apply automation controller / platform configuration

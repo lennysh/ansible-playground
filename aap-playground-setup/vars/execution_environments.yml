@@ -20,3 +20,11 @@ controller_execution_environments:
     image: "{{ playground_ee_winrm_vs_psrp_image }}"
     pull: missing
     organization: "{{ playground_org_name }}"
+
+  # Demo | EE Builder: ansible-builder + podman, builds EEs inside the job
+  # container (no extra Container Run Options needed on VM-based nodes).
+  - name: "{{ playground_ee_builder_ee }}"
+    description: Builds Execution Environments (ansible-builder + podman) for Demo | EE Builder
+    image: "{{ playground_ee_builder_image }}"
+    pull: missing
+    organization: "{{ playground_org_name }}"

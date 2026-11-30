@@ -1,0 +1,2 @@
+vars/eda_activation_monitor.yml
+!vars/*.example.yml

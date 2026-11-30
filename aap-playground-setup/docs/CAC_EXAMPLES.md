@@ -15,13 +15,15 @@ Seed / clickops steps (org Galaxy credential, project, Setup JT):
 | Demo catalog (survey → JTs / WJTs) | `playground_demo_catalog` | [`vars/demo_catalog.yml`](../vars/demo_catalog.yml) | Keys are Setup survey choices; values list `job_templates` and optional `workflows` |
 | Organization | `aap_organizations` | [`vars/organizations.yml`](../vars/organizations.yml) | Always applied |
 | Inventory | `controller_inventories` | [`vars/inventories.yml`](../vars/inventories.yml) | Filtered by selected demos (localhost always) |
-| Host | `controller_hosts` | [`vars/hosts.yml`](../vars/hosts.yml) | Filtered with inventories; `ansible_connection: local` |
-| Project | `controller_projects` | [`vars/projects.yml`](../vars/projects.yml) | Always applied; `scm_update_on_launch: true` |
+| Host | `controller_hosts` | [`vars/hosts.yml`](../vars/hosts.yml) | Filtered with inventories; `ansible_connection: local`; `!unsafe` for runtime Jinja host vars |
+| Group | `controller_groups` | [`vars/groups.yml`](../vars/groups.yml) | Filtered with inventories; `hosts:` list (e.g. `ee_builders` for EE Builder) |
+| Project | `controller_projects` | [`vars/projects.yml`](../vars/projects.yml) | Playground repo always (`playground_always_projects`); others only when a selected JT uses them; `scm_update_on_launch: true` |
 | Credential type | `controller_credential_types` | [`vars/credential_types.yml`](../vars/credential_types.yml) | Filtered to types used by kept credentials; `!unsafe` injectors |
 | Credential | `controller_credentials` | [`vars/credentials.yml`](../vars/credentials.yml) | Filtered by selected demos (AAP credential always); `state: exists` |
 | Execution environment | `controller_execution_environments` | [`vars/execution_environments.yml`](../vars/execution_environments.yml) | Filtered by selected demos |
 | Job template + survey | `controller_templates` | [`vars/job_templates.yml`](../vars/job_templates.yml) | Setup JT + selected `Demo \| …` surveys |
 | Workflow job template + survey | `controller_workflows` | [`vars/workflow_job_templates.yml`](../vars/workflow_job_templates.yml) | Created when parent demo lists `workflows:` in `demo_catalog.yml` |
+| Schedule | `controller_schedules` | [`vars/schedules.yml`](../vars/schedules.yml) | Created when parent demo lists `schedules:` in `demo_catalog.yml` |
 
 ## Survey patterns in `job_templates.yml`
 
@@ -43,10 +45,12 @@ Seed / clickops steps (org Galaxy credential, project, Setup JT):
 | Ask inventory + limit | `Demo \| Support Assist \| SOS Report (RHEL) \| …` |
 | Offline token + AAP credential | `Demo \| Support Assist \| AAP API Gather \| …` |
 | AAP credential + textarea project list | `Demo \| Project Sync Collections` |
+| Playbook from another project + custom EE + group-targeted inventory | `Demo \| EE Builder \| Build EE` — project *Ansible EE Playground*, `ee-builder-rhel9` EE, `ee_builders` group, multiplechoice from `playground_ee_builder_definitions` |
 | VMware credential + textarea vCenter list | `Demo \| VMware Survey Options` |
 | VMware gather → refresh provision JT survey | `Demo \| VMware Survey Options` → `Demo \| VMware Provision Survey` |
 | WJT + API set/reset JT verbosity | `Demo \| WJT Verbosity` — workflow `extra_vars` hold targets; Manage Verbosity JT is reusable; node `extra_data` sets mode — see [`demos/wjt-verbosity/`](../../demos/wjt-verbosity/README.md) |
 | WJT + facts.d patch lease (always-node cleanup) | `Demo \| Patch Window \| Host Patch` / `App Patch` — **AAP-only**; shared Work + Release JTs; `lock_id` is `tower_workflow_job_id` so Release does not treat this run as a foreign lock; workflow `extra_vars` set `patch_lock_owner` and default `patch_lock_ttl_minutes` (60 vs 20); Work `--always-->` Release — see [`demos/patch-window-lock/`](../../demos/patch-window-lock/README.md) |
+| Schedule + EDA API restart + conditional email | `Demo \| EDA Activation Monitor` — hourly schedule; `ansible.eda` list/restart; SMTP email only when remediations applied — see [`demos/eda-activation-monitor/`](../../demos/eda-activation-monitor/README.md) |
 
 ## Demo selection → supporting objects
 
@@ -54,9 +58,11 @@ Seed / clickops steps (org Galaxy credential, project, Setup JT):
 objects needed by the selected demos:
 
 1. **Derive** from each selected JT: `credentials`, `inventory`,
-   `execution_environment`.
+   `execution_environment`, `project`.
 2. **Always** include `playground_always_credentials` /
-   `playground_always_inventories` (AAP credential + localhost inventory).
+   `playground_always_inventories` / `playground_always_projects` (AAP
+   credential + localhost inventory + this repo's project). Hosts and groups
+   follow their inventory.
 3. **Merge** optional extras from `playground_demo_deps` in
    [`vars/bootstrap.yml`](../vars/bootstrap.yml) (rare — only for deps not on
    the JT).
@@ -69,7 +75,7 @@ Unselected demos skip create; existing objects are **not** deleted.
 
 1. Add `demos/<name>/playbook-aap.yml` (+ README survey docs).
 2. Append a `Demo | …` entry to `vars/job_templates.yml` (copy the closest pattern above). Attach any credentials / inventory / EE the demo needs on that JT.
-3. Add or extend an entry in `vars/demo_catalog.yml` (`job_templates:` and optional `workflows:`).
-4. Extend `vars/credentials.yml` / `credential_types.yml` / inventories / EEs if the demo needs **new** object types (selection filtering picks them up from the JT).
+3. Add or extend an entry in `vars/demo_catalog.yml` (`job_templates:` and optional `workflows:` / `schedules:`).
+4. Extend `vars/credentials.yml` / `credential_types.yml` / inventories / EEs / `schedules.yml` if the demo needs **new** object types (selection filtering picks them up from the JT or catalog).
 5. Only if something must exist but is **not** on the JT, add an entry under `playground_demo_deps` in `vars/bootstrap.yml` (key = catalog demo name).
 6. Re-run **Playground | Apply CaC** after project sync.

@@ -1,0 +1,52 @@
+EDA rulebook activation monitor report
+Generated: {{ ansible_date_time.iso8601 | default('n/a') }}
+Controller: {{ aap_hostname | default(lookup('env', 'AAP_HOSTNAME') | default(lookup('env', 'CONTROLLER_HOST') | default('n/a'), true), true) }}
+Dry run: {{ dry_run | bool }}
+
+Summary
+-------
+In scope:  {{ eda_monitor_activations | length }}
+Healthy:   {{ eda_monitor_healthy_list | length }}
+Unhealthy: {{ eda_monitor_unhealthy_list | length }}
+Disabled:  {{ eda_monitor_disabled_list | length }}
+Changes:   {{ eda_monitor_changes | length }}
+
+Remediations
+------------
+{% if eda_monitor_changes | length == 0 %}
+(none)
+{% else %}
+{% for c in eda_monitor_changes %}
+- {{ c.name }} | prior_status={{ c.status }} | action={{ c.action }} | result={{ c.result }}{% if c.msg | default('') %} | {{ c.msg }}{% endif %}
+{% endfor %}
+{% endif %}
+
+Healthy activations
+-------------------
+{% if eda_monitor_healthy_list | length == 0 %}
+(none)
+{% else %}
+{% for a in eda_monitor_healthy_list %}
+- {{ a.name }} | {{ a.status }}
+{% endfor %}
+{% endif %}
+
+Unhealthy (before remediation)
+------------------------------
+{% if eda_monitor_unhealthy_list | length == 0 %}
+(none)
+{% else %}
+{% for a in eda_monitor_unhealthy_list %}
+- {{ a.name }} | {{ a.status }}{% if a.status_message %} | {{ a.status_message }}{% endif %}
+{% endfor %}
+{% endif %}
+
+Disabled (skipped unless eda_restart_disabled)
+----------------------------------------------
+{% if eda_monitor_disabled_list | length == 0 %}
+(none)
+{% else %}
+{% for a in eda_monitor_disabled_list %}
+- {{ a.name }} | {{ a.status }}
+{% endfor %}
+{% endif %}

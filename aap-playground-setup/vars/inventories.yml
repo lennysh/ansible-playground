@@ -13,3 +13,9 @@ controller_inventories:
       Stub for Kerberos / WinRM demos. Add hosts to group 'windows' and set
       WinRM connection vars (see demos/kerberos-winrm README).
     organization: "{{ playground_org_name }}"
+
+  - name: "{{ playground_ee_builder_inventory_name }}"
+    description: >-
+      Demo | EE Builder: localhost (the job's own container) in group
+      ee_builders, which build_ee.yml targets.
+    organization: "{{ playground_org_name }}"

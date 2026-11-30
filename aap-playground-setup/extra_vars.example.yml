@@ -33,6 +33,14 @@
 # Prefix for Kerberos / WinRM EE images if not on the controller's default registry
 # playground_ee_registry: quay.io/your-ns
 
+# EE Builder demo credentials (YAML *text*, as pasted into the credential fields)
+# playground_ee_builder_registry_credentials: |
+#   registry.redhat.io: {username: "12345678|ee-builder", password: "changeme"}
+#   quay.io: {username: "myorg+robot", password: "changeme"}
+# playground_ee_builder_hub_token: "changeme"
+# playground_ee_builder_galaxy_tokens: |
+#   rh_console: "changeme"
+
 # Demo selection (same as Setup survey — catalog names, not JT names):
 # - Omit playground_demos → Setup JT only (no demos) — safe first run
 # - List catalog demo names → those demos only (JTs + WJTs derived automatically)

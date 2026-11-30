@@ -1,0 +1,8 @@
+---
+# ansible.eda talks to EDA / Platform Gateway (AAP 2.5+). Prefer an OAuth token.
+# community.general provides the mail module used for change notifications.
+collections:
+  - name: ansible.eda
+    version: ">=2.7.0"
+  - name: community.general
+    version: ">=8.0.0"

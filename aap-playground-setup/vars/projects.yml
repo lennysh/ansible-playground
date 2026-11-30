@@ -10,3 +10,15 @@ controller_projects:
     update_project: false
     # wait: true
     cache_timeout: 300 # 5 minutes
+
+  # Demo | EE Builder: the EE definitions repo (build_ee.yml + ee_definitions/).
+  # On sync AAP installs its collections/requirements.yml (also baked into the EE).
+  - name: "{{ playground_ee_builder_project_name }}"
+    description: EE definitions + build_ee.yml for Demo | EE Builder
+    organization: "{{ playground_org_name }}"
+    scm_type: git
+    scm_url: "{{ playground_ee_builder_scm_url }}"
+    scm_branch: "{{ playground_ee_builder_scm_branch }}"
+    scm_update_on_launch: true
+    update_project: false
+    cache_timeout: 300 # 5 minutes

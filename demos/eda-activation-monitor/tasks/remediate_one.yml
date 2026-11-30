@@ -1,0 +1,87 @@
+---
+# Restart one enabled activation, or enable one disabled activation.
+# Expects: _remediate_item, organization_name (optional), dry_run
+- name: Remediate activation {{ _remediate_item.name }}
+  when: not (dry_run | bool)
+  block:
+    - name: Restart enabled unhealthy activation
+      when: _remediate_item.is_enabled | bool
+      ansible.eda.rulebook_activation:
+        name: "{{ _remediate_item.name }}"
+        organization_name: >-
+          {{
+            organization_name
+            if (organization_name | default('') | length) > 0
+            else omit
+          }}
+        restart: true
+      register: _eda_restart
+      failed_when: false
+
+    - name: Enable disabled activation
+      when: not (_remediate_item.is_enabled | bool)
+      ansible.eda.rulebook_activation:
+        name: "{{ _remediate_item.name }}"
+        organization_name: >-
+          {{
+            organization_name
+            if (organization_name | default('') | length) > 0
+            else omit
+          }}
+        state: enabled
+      register: _eda_enable
+      failed_when: false
+
+    - name: Record restart outcome
+      when: _remediate_item.is_enabled | bool
+      ansible.builtin.set_fact:
+        eda_monitor_changes: >-
+          {{
+            (eda_monitor_changes | default([]))
+            + [{
+                'name': _remediate_item.name,
+                'status': _remediate_item.status,
+                'is_enabled': _remediate_item.is_enabled,
+                'action': 'restarted' if not (_eda_restart.failed | default(false)) else 'restart_failed',
+                'result': (
+                  'failed' if (_eda_restart.failed | default(false))
+                  else ('changed' if (_eda_restart.changed | default(false)) else 'ok')
+                ),
+                'msg': _eda_restart.msg | default('')
+              }]
+          }}
+
+    - name: Record enable outcome
+      when: not (_remediate_item.is_enabled | bool)
+      ansible.builtin.set_fact:
+        eda_monitor_changes: >-
+          {{
+            (eda_monitor_changes | default([]))
+            + [{
+                'name': _remediate_item.name,
+                'status': _remediate_item.status,
+                'is_enabled': _remediate_item.is_enabled,
+                'action': 'enabled' if not (_eda_enable.failed | default(false)) else 'enable_failed',
+                'result': (
+                  'failed' if (_eda_enable.failed | default(false))
+                  else ('changed' if (_eda_enable.changed | default(false)) else 'ok')
+                ),
+                'msg': _eda_enable.msg | default('')
+              }]
+          }}
+
+- name: Record dry-run preview for {{ _remediate_item.name }}
+  when: dry_run | bool
+  ansible.builtin.set_fact:
+    eda_monitor_changes: >-
+      {{
+        (eda_monitor_changes | default([]))
+        + [{
+            'name': _remediate_item.name,
+            'status': _remediate_item.status,
+            'is_enabled': _remediate_item.is_enabled,
+            'action': 'would_restart' if (_remediate_item.is_enabled | bool) else 'would_enable',
+            'result': 'dry_run',
+            'msg': ''
+          }]
+      }}
