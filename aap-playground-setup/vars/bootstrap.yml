@@ -87,7 +87,7 @@ playground_ee_winrm_vs_psrp_image: >-
 # docs/ee-builder-ee.md. Credential type names/fields match its
 # aap/vars/ee_builder_aap.yml so both CaC sets can share one AAP.
 # -----------------------------------------------------------------------------
-playground_ee_builder_project_name: "Ansible EE Playground"
+playground_ee_builder_project_name: "Lenny's Ansible EE Playground"
 playground_ee_builder_scm_url: "https://github.com/lennysh/ansible-ee-playground.git"
 playground_ee_builder_scm_branch: "devel"
 playground_ee_builder_inventory_name: "Playground EE Builder Inventory"
