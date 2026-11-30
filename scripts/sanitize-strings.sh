@@ -5,6 +5,8 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 conf_file="${script_dir}/sanitize-strings.conf"
 example_file="${script_dir}/sanitize-strings.conf.example"
+# Lines containing this marker are left untouched (e.g. "# sanitize:allow").
+allow_marker="sanitize:allow"
 
 escape_sed_replacement() {
   printf '%s' "$1" | sed -e 's/[\\/&|]/\\&/g'
@@ -51,10 +53,11 @@ for file in "$@"; do
   for pair in "${replacements[@]}"; do
     old="${pair%%|*}"
     new="${pair#*|}"
-    if grep -qF "$old" "$file"; then
+    # Only act if the string appears on a line WITHOUT the allow marker.
+    if grep -vF "$allow_marker" "$file" | grep -qF "$old"; then
       old_esc="$(escape_sed_replacement "$old")"
       new_esc="$(escape_sed_replacement "$new")"
-      sed -i "s|${old_esc}|${new_esc}|g" "$file"
+      sed -i "/${allow_marker}/!s|${old_esc}|${new_esc}|g" "$file"
       echo "sanitize-strings: replaced '${old}' in ${file}" >&2
       file_modified=1
     fi
