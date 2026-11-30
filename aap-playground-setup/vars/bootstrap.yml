@@ -89,7 +89,7 @@ playground_ee_winrm_vs_psrp_image: >-
 # -----------------------------------------------------------------------------
 playground_ee_builder_project_name: "Ansible EE Playground"
 playground_ee_builder_scm_url: "https://github.com/lennysh/ansible-ee-playground.git"
-playground_ee_builder_scm_branch: "main"
+playground_ee_builder_scm_branch: "devel"
 playground_ee_builder_inventory_name: "Playground EE Builder Inventory"
 playground_ee_builder_ee: "ee-builder-rhel9"
 # Build + push it first (ansible-ee-playground: build_ee.yml -e ee_file=<the
