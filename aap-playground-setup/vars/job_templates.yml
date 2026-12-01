@@ -2489,6 +2489,11 @@ controller_templates:
     playbook: build_ee.yml
     inventory: "{{ playground_ee_builder_inventory_name }}"
     execution_environment: "{{ playground_ee_builder_ee }}"
+    # OpenShift: run in the user-namespace container group (podman can't run in
+    # default job pods). VM-based AAP: set playground_ee_builder_instance_group_enabled: false.
+    instance_groups: >-
+      {{ [playground_ee_builder_instance_group_name]
+         if playground_ee_builder_instance_group_enabled | bool else [] }}
     credentials:
       - "{{ playground_ee_builder_secrets_credential_name }}"
       - "{{ playground_ee_builder_galaxy_tokens_credential_name }}"

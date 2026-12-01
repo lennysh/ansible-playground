@@ -171,6 +171,25 @@
             | list
           }}
 
+    - name: Filter instance groups to those used by selected job templates
+      ansible.builtin.set_fact:
+        controller_instance_groups: >-
+          {{
+            controller_instance_groups | default([])
+            | selectattr(
+                'name',
+                'in',
+                (
+                  controller_templates
+                  | selectattr('instance_groups', 'defined')
+                  | map(attribute='instance_groups')
+                  | flatten
+                  | list
+                )
+              )
+            | list
+          }}
+
     - name: Resolve supporting objects needed by selected demos
       ansible.builtin.set_fact:
         # Union of always-on + JT refs + optional playground_demo_deps extras.
@@ -191,6 +210,12 @@
                   | selectattr('credentials', 'defined')
                   | map(attribute='credentials')
                   | flatten
+                  | list
+                )
+              + (
+                  controller_instance_groups
+                  | selectattr('credential', 'defined')
+                  | map(attribute='credential')
                   | list
                 )
             ) | unique | list
@@ -373,7 +398,29 @@
           - "Groups: {{ controller_groups | map(attribute='name') | list }}"
           - "Projects: {{ controller_projects | map(attribute='name') | list }}"
           - "Execution environments: {{ controller_execution_environments | map(attribute='name') | list }}"
+          - "Instance groups: {{ controller_instance_groups | map(attribute='name') | list }}"
+
+    # dispatch creates instance groups BEFORE credentials: create them without
+    # "credential" first, then attach it after dispatch (second pass below).
+    - name: Defer instance group credentials until after dispatch
+      ansible.builtin.set_fact:
+        _playground_instance_groups_full: "{{ controller_instance_groups }}"
+        controller_instance_groups: >-
+          {{
+            controller_instance_groups
+            | map('dict2items')
+            | map('rejectattr', 'key', 'equalto', 'credential')
+            | map('items2dict')
+            | list
+          }}
 
     - name: Apply automation controller / platform configuration
       ansible.builtin.include_role:
         name: infra.aap_configuration.dispatch
+
+    - name: Attach credentials to instance groups (second pass)
+      when: _playground_instance_groups_full | selectattr('credential', 'defined') | list | length > 0
+      ansible.builtin.include_role:
+        name: infra.aap_configuration.controller_instance_groups
+      vars:
+        controller_instance_groups: "{{ _playground_instance_groups_full }}"

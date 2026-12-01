@@ -73,6 +73,8 @@ Optional credential / EE overrides (**initial create only** — credentials use
 | `playground_ee_builder_registry_credentials` | EE Builder Secrets: registry credentials **YAML text** (`host: {username: …, password: …}`) |
 | `playground_ee_builder_hub_token` | EE Builder Secrets: Private Automation Hub token |
 | `playground_ee_builder_galaxy_tokens` | EE Builder Galaxy Tokens: **YAML text** (`rh_console: …`) |
+| `playground_ee_builder_ocp_token` / `playground_ee_builder_ocp_ca_cert` | EE Builder OpenShift container group credential (see [openshift/README.md](openshift/README.md)) |
+| `playground_ee_builder_instance_group_enabled` | `false` on VM-based AAP: no container group, the EE Builder JT uses the default instance group |
 
 ```bash
 cp aap-playground-setup/extra_vars.example.yml /tmp/playground-cac-extra.yml
@@ -96,6 +98,7 @@ shells use `state: exists` so later runs do not overwrite UI edits.
 | Credentials | AAP always; Machine / Satellite / Offline Token / VMware / EE Builder Secrets / EE Builder Galaxy Tokens only if selected demos need them (`state: exists`) |
 | Credential type | Custom types only when a kept credential uses them |
 | Execution environments | Kerberos / WinRM / ee-builder images only if those demos are selected |
+| Instance groups | *Playground EE Builder (OpenShift)* container group only with **EE Builder** (and `playground_ee_builder_instance_group_enabled`) |
 | Job templates | Setup JT always + selected `Demo \| …` surveys |
 
 Selection filtering: `playbook.yml` derives supporting objects from each
@@ -110,7 +113,14 @@ job templates.
 **`Demo | EE Builder | Build EE`** builds (and pushes) one Execution
 Environment from [ansible-ee-playground](https://github.com/lennysh/ansible-ee-playground)
 **inside** the `ee-builder-rhel9` EE: no builder VM, and no AAP *Container
-Run Options* changes on VM-based execution nodes. The playbook
+Run Options* changes on VM-based execution nodes.
+
+**AAP on OpenShift:** default job pods can't run podman. The job runs in the
+*Playground EE Builder (OpenShift)* container group instead: user-namespace
+pods in a shared `aap-ee-builder` namespace that all AAP installs on the
+cluster can use. One-time cluster setup and the credential values:
+**[openshift/README.md](openshift/README.md)**. On VM-based AAP, set
+`playground_ee_builder_instance_group_enabled: false`. The playbook
 (`build_ee.yml`) and EE definitions live in that repo. See its
 `docs/ee-builder-ee.md`.
 
@@ -124,7 +134,10 @@ Before the first launch:
 2. **ansible-ee-playground settings**: in its `config/settings.yml`, set the
    `hub:` host of the `pah` entry in `ee_galaxy_servers` (and push the change),
    because AAP syncs the repo from GitHub.
-3. **Fill in the credentials** (created empty, `state: exists`):
+3. **OpenShift only:** apply the namespace manifest and fill in the
+   *Playground EE Builder OpenShift* credential (token + CA), see
+   [openshift/README.md](openshift/README.md).
+4. **Fill in the credentials** (created empty, `state: exists`):
    * *Playground EE Builder Secrets*: registry credentials YAML (one entry
      per registry host the EEs pull base images from or push to, e.g.
      `registry.redhat.io`, `quay.io`, your PAH) + PAH token.

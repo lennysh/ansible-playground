@@ -20,6 +20,7 @@ Seed / clickops steps (org Galaxy credential, project, Setup JT):
 | Project | `controller_projects` | [`vars/projects.yml`](../vars/projects.yml) | Playground repo always (`playground_always_projects`); others only when a selected JT uses them; `scm_update_on_launch: true` |
 | Credential type | `controller_credential_types` | [`vars/credential_types.yml`](../vars/credential_types.yml) | Filtered to types used by kept credentials; `!unsafe` injectors |
 | Credential | `controller_credentials` | [`vars/credentials.yml`](../vars/credentials.yml) | Filtered by selected demos (AAP credential always); `state: exists` |
+| Instance group (container group) | `controller_instance_groups` | [`vars/instance_groups.yml`](../vars/instance_groups.yml) | Kept when a selected JT lists it in `instance_groups`; its `credential` is kept too and attached in a second pass (dispatch creates instance groups before credentials); `pod_spec_override` from a bootstrap var |
 | Execution environment | `controller_execution_environments` | [`vars/execution_environments.yml`](../vars/execution_environments.yml) | Filtered by selected demos |
 | Job template + survey | `controller_templates` | [`vars/job_templates.yml`](../vars/job_templates.yml) | Setup JT + selected `Demo \| …` surveys |
 | Workflow job template + survey | `controller_workflows` | [`vars/workflow_job_templates.yml`](../vars/workflow_job_templates.yml) | Created when parent demo lists `workflows:` in `demo_catalog.yml` |
@@ -45,7 +46,7 @@ Seed / clickops steps (org Galaxy credential, project, Setup JT):
 | Ask inventory + limit | `Demo \| Support Assist \| SOS Report (RHEL) \| …` |
 | Offline token + AAP credential | `Demo \| Support Assist \| AAP API Gather \| …` |
 | AAP credential + textarea project list | `Demo \| Project Sync Collections` |
-| Playbook from another project + custom EE + group-targeted inventory | `Demo \| EE Builder \| Build EE` — project *Ansible EE Playground*, `ee-builder-rhel9` EE, `ee_builders` group, multiplechoice from `playground_ee_builder_definitions` |
+| Playbook from another project + custom EE + group-targeted inventory + container group | `Demo \| EE Builder \| Build EE` — project *Ansible EE Playground*, `ee-builder-rhel9` EE, `ee_builders` group, multiplechoice from `playground_ee_builder_definitions`, `instance_groups` → OpenShift user-namespace container group ([`openshift/`](../openshift/README.md)) |
 | VMware credential + textarea vCenter list | `Demo \| VMware Survey Options` |
 | VMware gather → refresh provision JT survey | `Demo \| VMware Survey Options` → `Demo \| VMware Provision Survey` |
 | WJT + API set/reset JT verbosity | `Demo \| WJT Verbosity` — workflow `extra_vars` hold targets; Manage Verbosity JT is reusable; node `extra_data` sets mode — see [`demos/wjt-verbosity/`](../../demos/wjt-verbosity/README.md) |

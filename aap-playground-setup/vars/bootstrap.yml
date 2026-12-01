@@ -122,3 +122,77 @@ playground_ee_builder_definitions:
   - ee_definitions/ansible-automation-platform-27/ee-casc-rhel9_v1.0.1.yml
   - ee_definitions/examples/ee-builder-ubi-rhel9_v1.0.0.yml
   - ee_definitions/examples/ee-winrm-kerberos-rhel8_v1.0.0.yml
+
+# EE Builder on OpenShift: a container group running the job pods in a shared
+# namespace (aap-playground-setup/openshift/ee-builder-namespace.yml) with a
+# Linux user namespace + the nested-container SCC, so podman can build inside.
+# Needs OpenShift 4.20+. Leave playground_ee_builder_instance_group_enabled
+# false on VM-based AAP (jobs then run on the default instance group).
+playground_ee_builder_instance_group_enabled: true
+playground_ee_builder_instance_group_name: "Playground EE Builder (OpenShift)"
+playground_ee_builder_ocp_credential_name: "Playground EE Builder OpenShift"
+playground_ee_builder_ocp_namespace: "aap-ee-builder"
+playground_ee_builder_ocp_service_account: "aap-ee-builder-sa"
+# Same cluster as AAP: the in-cluster API endpoint works for every AAP install.
+playground_ee_builder_ocp_host_default: "https://kubernetes.default.svc"
+# Tested pod spec. Why each part is needed:
+#   hostUsers: false + nested-container SCC  own user namespace -> podman can clone/newuidmap
+#   runAsUser/runAsGroup 1000                 the EE's "podman" user; newuidmap requires gid == passwd gid
+#   SETUID/SETGID + procMount: Unmasked       newuidmap/newgidmap and inner /proc
+#   cri-o.Devices /dev/fuse + storage ConfigMap  rootless podman needs fuse-overlayfs here
+#   emptyDir /runner                          AAP's private data dir (image's /runner is root-group only)
+#   emptyDir container storage                podman image/layer storage
+playground_ee_builder_pod_spec: |
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    namespace: {{ playground_ee_builder_ocp_namespace }}
+    annotations:
+      openshift.io/required-scc: nested-container
+      io.kubernetes.cri-o.Devices: /dev/fuse,/dev/net/tun
+  spec:
+    serviceAccountName: {{ playground_ee_builder_ocp_service_account }}
+    automountServiceAccountToken: false
+    hostUsers: false
+    securityContext:
+      runAsNonRoot: true
+    containers:
+      - image: {{ playground_ee_builder_image }}
+        name: worker
+        args:
+          - ansible-runner
+          - worker
+          - --private-data-dir=/runner
+        env:
+          - name: CONTAINERS_STORAGE_CONF
+            value: /etc/containers/aap-ee-builder/storage.conf
+        securityContext:
+          runAsUser: 1000
+          runAsGroup: 1000
+          runAsNonRoot: true
+          allowPrivilegeEscalation: true
+          procMount: Unmasked
+          capabilities:
+            add:
+              - SETUID
+              - SETGID
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        volumeMounts:
+          - name: runner
+            mountPath: /runner
+          - name: containers-storage
+            mountPath: /home/podman/.local/share/containers
+          - name: storage-conf
+            mountPath: /etc/containers/aap-ee-builder
+            readOnly: true
+    volumes:
+      - name: runner
+        emptyDir: {}
+      - name: containers-storage
+        emptyDir: {}
+      - name: storage-conf
+        configMap:
+          name: aap-ee-builder-storage-conf

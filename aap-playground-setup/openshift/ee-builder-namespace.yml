@@ -1,0 +1,135 @@
+---
+# =============================================================================
+# Shared OpenShift namespace for "Demo | EE Builder" job pods, usable by every
+# AAP install on the cluster (each AAP gets its own container group pointing
+# here with the aap-ee-builder-sa token).
+#
+# Why a dedicated namespace: building EEs runs podman INSIDE the job pod. On
+# OpenShift 4.20+ that needs a pod in its own Linux user namespace
+# (hostUsers: false) under the "nested-container" SCC, and a namespace UID/GID
+# range that fits in 65535. Changing the range of an AAP namespace could break
+# AAP's own pods, so these jobs get their own namespace.
+#
+#   oc apply -f aap-playground-setup/openshift/ee-builder-namespace.yml
+#   # THEN narrow the UID/GID range (user-namespace pods need <= 65535; uid
+#   # 1000 = the EE's user). Not in the Namespace object below on purpose: if
+#   # these are set at creation, OpenShift skips allocating the SELinux MCS
+#   # annotation and every pod is rejected ("unable to find annotation
+#   # openshift.io/sa.scc.mcs").
+#   oc annotate ns aap-ee-builder --overwrite \
+#     openshift.io/sa.scc.uid-range=1000/10000 \
+#     openshift.io/sa.scc.supplemental-groups=1000/10000
+#   # token for the AAP credential (OpenShift or Kubernetes API Bearer Token):
+#   oc extract secret/aap-ee-builder-sa-token -n aap-ee-builder --keys=token --to=-
+#
+# Remove everything: oc delete namespace aap-ee-builder
+#
+# Docs: OpenShift 4.20 Nodes > Working with pods > Running pods in Linux user namespaces
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aap-ee-builder
+  labels:
+    app.kubernetes.io/part-of: aap-ee-builder
+  annotations:
+    openshift.io/description: AAP container group for building EEs (podman in user-namespace pods)
+    # uid-range / supplemental-groups: set with "oc annotate" AFTER creation (see top)
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aap-ee-builder-sa
+  namespace: aap-ee-builder
+  labels:
+    app.kubernetes.io/part-of: aap-ee-builder
+---
+# Long-lived token for the AAP credential(s)
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: aap-ee-builder-sa-token
+  namespace: aap-ee-builder
+  labels:
+    app.kubernetes.io/part-of: aap-ee-builder
+  annotations:
+    kubernetes.io/service-account.name: aap-ee-builder-sa
+---
+# What AAP needs to run jobs in a container group (same as AAP's documented role)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aap-ee-builder-role
+  namespace: aap-ee-builder
+  labels:
+    app.kubernetes.io/part-of: aap-ee-builder
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods/attach]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aap-ee-builder-rolebinding
+  namespace: aap-ee-builder
+  labels:
+    app.kubernetes.io/part-of: aap-ee-builder
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aap-ee-builder-role
+subjects:
+  - kind: ServiceAccount
+    name: aap-ee-builder-sa
+    namespace: aap-ee-builder
+---
+# Job pods run as aap-ee-builder-sa (serviceAccountName in the pod spec) and
+# may use the nested-container SCC: user namespace required, SETUID/SETGID,
+# SELinux container_engine_t.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aap-ee-builder-scc-nested-container
+  namespace: aap-ee-builder
+  labels:
+    app.kubernetes.io/part-of: aap-ee-builder
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:nested-container
+subjects:
+  - kind: ServiceAccount
+    name: aap-ee-builder-sa
+    namespace: aap-ee-builder
+---
+# Container storage config for podman INSIDE the job pods. Mounted by the
+# container group pod spec and selected with CONTAINERS_STORAGE_CONF.
+# Rootless podman ignores mount_program from /etc/containers/storage.conf and
+# tries a kernel overlay mount, which is denied in the pod; fuse-overlayfs
+# (with /dev/fuse from the io.kubernetes.cri-o.Devices pod annotation) works.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aap-ee-builder-storage-conf
+  namespace: aap-ee-builder
+  labels:
+    app.kubernetes.io/part-of: aap-ee-builder
+data:
+  storage.conf: |
+    [storage]
+    driver = "overlay"
+
+    [storage.options.overlay]
+    mount_program = "/usr/bin/fuse-overlayfs"
+    mountopt = "nodev,fsync=0"

@@ -40,6 +40,12 @@
 # playground_ee_builder_hub_token: "changeme"
 # playground_ee_builder_galaxy_tokens: |
 #   rh_console: "changeme"
+# EE Builder OpenShift container group credential (openshift/README.md):
+# playground_ee_builder_ocp_token: "..."     # oc extract secret/aap-ee-builder-sa-token -n aap-ee-builder --keys=token --to=-
+# playground_ee_builder_ocp_ca_cert: |       # ... --keys=ca.crt --to=-
+#   -----BEGIN CERTIFICATE-----
+# VM-based AAP (no OpenShift container group):
+# playground_ee_builder_instance_group_enabled: false
 
 # Demo selection (same as Setup survey — catalog names, not JT names):
 # - Omit playground_demos → Setup JT only (no demos) — safe first run
