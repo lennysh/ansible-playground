@@ -23,19 +23,21 @@ This demo is a **scheduled Controller job** that:
 
 ```mermaid
 flowchart LR
-  SCH[AAP schedule] --> JT[Demo | EDA Activation Monitor]
-  JT --> LIST[GET /activations/ paginated]
-  LIST --> HIST[GET /activations/id/instances/]
-  HIST --> DEC{Classify}
-  DEC -->|healthy| OK[Report only]
-  DEC -->|unhealthy / stuck| RST[POST restart + poll until running]
-  DEC -->|looping, status looks fine| ALERT[Alert only]
-  RST --> MAIL{Remediated or looping?}
+  SCH["AAP schedule"] --> JT["Demo | EDA Activation Monitor"]
+  JT --> LIST["GET /activations/ (all pages)"]
+  LIST --> HIST["GET /activations/{id}/instances/"]
+  HIST --> DEC{"Classify"}
+  DEC -->|"healthy"| OK["Report only"]
+  DEC -->|"unhealthy / stuck"| RST["POST restart + poll until running"]
+  DEC -->|"looping, status looks fine"| ALERT["Alert only"]
+  RST --> MAIL{"Remediated or looping?"}
   ALERT --> MAIL
-  MAIL -->|yes + SMTP configured| SMTP[community.general.mail]
-  MAIL -->|no| QUIET[No email]
-  SMTP --> FAIL{Anything still broken?}
-  FAIL -->|yes| JOBFAIL[Job fails → AAP notifications]
+  MAIL -->|"yes + SMTP configured"| SMTP["community.general.mail"]
+  MAIL -->|"no"| QUIET["No email"]
+  SMTP --> FAIL{"Anything still broken?"}
+  QUIET --> FAIL
+  FAIL -->|"yes"| JOBFAIL["Job fails: AAP notifications fire"]
+  FAIL -->|"no"| JOBOK["Job succeeds"]
 ```
 
 ## Requirements
