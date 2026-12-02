@@ -1,23 +1,34 @@
 ---
 # Monitor EDA rulebook activations; restart any that are not healthy; email only
-# when remediations were applied.
+# when remediations were applied (or failed).
 #
-# Auth via extra vars, env, or Red Hat Ansible Automation Platform credential:
-#   aap_hostname + aap_token   (Gateway — OAuth token required for ansible.eda)
-#   CONTROLLER_* / AAP_* env vars are accepted by ansible.eda modules
+# Talks straight to the EDA REST API (/api/eda/v1/) with ansible.builtin.uri so it
+# can paginate, scope by organization, and act on activation IDs. See
+# HOW_IT_WORKS.md for the endpoint list.
+#
+# Auth (first non-empty wins):
+#   host:  eda_hostname | aap_hostname | AAP_HOSTNAME | CONTROLLER_HOST | TOWER_HOST
+#   token: aap_token | AAP_TOKEN | AAP_OAUTH_TOKEN | CONTROLLER_OAUTH_TOKEN |
+#          CONTROLLER_TOKEN | TOWER_OAUTH_TOKEN
+#   basic: aap_username/aap_password | AAP_* | CONTROLLER_* (used only without a token)
+#   The AAP "Red Hat Ansible Automation Platform" credential injects CONTROLLER_*.
 #
 # Key vars (survey / -e):
-#   activation_names / activation_names_text — blank = all; else filter by name
-#   organization_name — optional org for restart lookups
+#   activation_names / activation_names_text — blank = all; else exact names
+#   organization_name — optional; only activations in this EDA organization
 #   eda_healthy_statuses — statuses that do not need a restart
-#   dry_run — report only (no restart / no email for dry-run preview)
-#   eda_restart_disabled — also remediate intentionally disabled activations
-#   mail_* / smtp_* — notification (sent only when changes were made)
+#   dry_run — report only (no restart, no email)
+#   eda_restart_disabled — also enable intentionally disabled activations
+#   eda_verify_restart — poll until restarted activations report "running"
+#   eda_loop_* / eda_stuck_minutes — flag restart loops and stuck starting/pending
+#   eda_fail_on_problems — fail the job if anything is still broken (for AAP alerts)
+#   mail_* / smtp_* — notification (sent only when remediations happened)
 - name: Monitor and remediate EDA rulebook activations
   hosts: localhost
   connection: local
-  gather_facts: true
+  gather_facts: false
   vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
     activation_names: []
     activation_names_text: ""
     organization_name: ""
@@ -27,6 +38,18 @@
       - starting
     dry_run: false
     eda_restart_disabled: false
+    eda_verify_restart: true
+    eda_verify_retries: 12
+    eda_verify_delay: 10
+    eda_force_restart: false
+    eda_fail_on_problems: true
+    # Loop / stuck detection (uses /activations/{id}/instances/ start history).
+    eda_loop_detection: true
+    eda_loop_window_minutes: 60
+    eda_loop_max_starts: 4
+    eda_stuck_minutes: 15
+    eda_page_size: 200
+    eda_request_timeout: 30
     mail_to: ""
     mail_from: ""
     mail_subject: "[AAP] EDA activation monitor — remediations applied"
@@ -37,139 +60,373 @@
     smtp_password: ""
     smtp_use_tls: true
     smtp_use_ssl: false
+
+    # Connection inputs (extra vars override env / credential injection).
+    eda_hostname: ""
+    aap_hostname: ""
+    aap_token: ""
+    aap_username: ""
+    aap_password: ""
+    aap_validate_certs: ""
+    _eda_host_raw: >-
+      {{
+        [
+          eda_hostname, aap_hostname,
+          lookup('env', 'AAP_HOSTNAME'),
+          lookup('env', 'CONTROLLER_HOST'),
+          lookup('env', 'TOWER_HOST')
+        ] | map('string') | map('trim') | reject('equalto', '') | first | default('')
+      }}
+    eda_api_token: >-
+      {{
+        [
+          aap_token,
+          lookup('env', 'AAP_TOKEN'),
+          lookup('env', 'AAP_OAUTH_TOKEN'),
+          lookup('env', 'CONTROLLER_OAUTH_TOKEN'),
+          lookup('env', 'CONTROLLER_TOKEN'),
+          lookup('env', 'TOWER_OAUTH_TOKEN')
+        ] | map('string') | map('trim') | reject('equalto', '') | first | default('')
+      }}
+    eda_api_username: >-
+      {{
+        [
+          aap_username,
+          lookup('env', 'AAP_USERNAME'),
+          lookup('env', 'CONTROLLER_USERNAME'),
+          lookup('env', 'TOWER_USERNAME')
+        ] | map('string') | map('trim') | reject('equalto', '') | first | default('')
+      }}
+    eda_api_password: >-
+      {{
+        [
+          aap_password,
+          lookup('env', 'AAP_PASSWORD'),
+          lookup('env', 'CONTROLLER_PASSWORD'),
+          lookup('env', 'TOWER_PASSWORD')
+        ] | map('string') | reject('equalto', '') | first | default('')
+      }}
+    eda_api_validate_certs: >-
+      {{
+        [
+          aap_validate_certs | string,
+          lookup('env', 'AAP_VALIDATE_CERTS'),
+          lookup('env', 'CONTROLLER_VERIFY_SSL'),
+          lookup('env', 'TOWER_VERIFY_SSL'),
+          'true'
+        ] | map('trim') | reject('equalto', '') | first | bool
+      }}
+    eda_api_host: >-
+      {{
+        (
+          _eda_host_raw
+          if (_eda_host_raw is match('^https?://'))
+          else 'https://' ~ _eda_host_raw
+        ) | regex_replace('/+$', '')
+      }}
+    eda_api_base: "{{ eda_api_host }}/api/eda/v1"
+    eda_monitor_org_id: 0
+
+  module_defaults:
+    ansible.builtin.uri:
+      headers: >-
+        {{
+          {'Authorization': 'Bearer ' ~ eda_api_token}
+          if (eda_api_token | length) > 0
+          else {}
+        }}
+      url_username: "{{ omit if (eda_api_token | length) > 0 else eda_api_username }}"
+      url_password: "{{ omit if (eda_api_token | length) > 0 else eda_api_password }}"
+      force_basic_auth: "{{ (eda_api_token | length) == 0 }}"
+      validate_certs: "{{ eda_api_validate_certs }}"
+      timeout: "{{ eda_request_timeout | int }}"
+      return_content: true
+
   tasks:
-    - name: Normalize activation name filter from survey textarea
+    - name: Check that EDA API connection details are available
+      ansible.builtin.assert:
+        that:
+          - (_eda_host_raw | length) > 0
+          - >-
+            (eda_api_token | length) > 0
+            or ((eda_api_username | length) > 0 and (eda_api_password | length) > 0)
+        fail_msg: >-
+          No AAP/EDA host or credentials found. Attach the AAP credential, export
+          AAP_HOSTNAME + AAP_TOKEN, or pass aap_hostname / aap_token as extra vars.
+        quiet: true
+
+    - name: Normalize name filter and healthy statuses
       ansible.builtin.set_fact:
         eda_monitor_name_filter: >-
           {{
             (
-              activation_names
-              if (activation_names | default([]) | length) > 0
+              (
+                [activation_names]
+                if (activation_names is string)
+                else (activation_names | default([], true))
+              )
+              if (activation_names | default([], true) | length) > 0
               else (
-                activation_names_text
-                | default('')
-                | regex_replace(',', '\n')
-                | split('\n')
-                | map('trim')
-                | reject('equalto', '')
-                | list
+                (activation_names_text | default('', true) | string).splitlines()
+                | map('split', ',')
+                | flatten(levels=1)
               )
             )
+            | map('string')
+            | map('trim')
+            | reject('equalto', '')
+            | unique
+            | list
           }}
         eda_monitor_healthy: >-
           {{
             eda_healthy_statuses
-            | default(['running', 'pending', 'starting'])
+            | default(['running', 'pending', 'starting'], true)
             | map('lower')
             | list
           }}
 
-    - name: List rulebook activations from EDA / Platform Gateway
-      ansible.eda.rulebook_activation_info:
-      register: eda_activation_list
+    - name: Look up EDA organization {{ organization_name }}
+      when: (organization_name | default('', true) | trim | length) > 0
+      block:
+        - name: Query EDA organizations by name
+          ansible.builtin.uri:
+            url: "{{ eda_api_base }}/organizations/?name={{ organization_name | trim | urlencode }}"
+            method: GET
+          register: _eda_org_lookup
 
-    - name: Select activations in scope
+        - name: Pick the exact organization match
+          ansible.builtin.set_fact:
+            eda_monitor_org_id: >-
+              {{
+                _eda_org_lookup.json.results
+                | selectattr('name', 'equalto', organization_name | trim)
+                | map(attribute='id')
+                | first
+                | default(0)
+              }}
+
+        - name: Fail when the organization does not exist in EDA
+          ansible.builtin.assert:
+            that: (eda_monitor_org_id | int) > 0
+            fail_msg: "EDA organization '{{ organization_name }}' not found."
+            quiet: true
+
+    - name: List rulebook activations (first page)
+      ansible.builtin.uri:
+        url: "{{ eda_api_base }}/activations/?page_size={{ eda_page_size | int }}&page=1"
+        method: GET
+      register: _eda_page_first
+
+    - name: List remaining activation pages
+      ansible.builtin.uri:
+        url: "{{ eda_api_base }}/activations/?page_size={{ _eda_per_page }}&page={{ _eda_page }}"
+        method: GET
+      register: _eda_page_rest
+      vars:
+        # Use the size the server actually returned (it may cap page_size).
+        _eda_per_page: "{{ _eda_page_first.json.results | length }}"
+      loop: >-
+        {{
+          range(
+            2,
+            (
+              (_eda_page_first.json.count | int)
+              / ([_eda_page_first.json.results | length, 1] | max)
+            ) | round(0, 'ceil') | int + 1
+          ) | list
+        }}
+      loop_control:
+        loop_var: _eda_page
+        label: "page {{ _eda_page }}"
+
+    - name: Combine activation pages
+      ansible.builtin.set_fact:
+        eda_activation_list: >-
+          {{
+            _eda_page_first.json.results
+            + (
+              _eda_page_rest.results | default([])
+              | map(attribute='json')
+              | map(attribute='results')
+              | flatten(levels=1)
+            )
+          }}
+
+    - name: Scope activations to the organization (if given)
+      ansible.builtin.set_fact:
+        _eda_org_scoped: >-
+          {{
+            eda_activation_list
+            | selectattr('organization_id', 'defined')
+            | selectattr('organization_id', 'equalto', eda_monitor_org_id | int)
+            | list
+            if (eda_monitor_org_id | int) > 0
+            else eda_activation_list
+          }}
+
+    - name: Scope activations to the name filter (if given)
       ansible.builtin.set_fact:
         eda_monitor_activations: >-
           {{
-            eda_activation_list.activations
-            | default([])
-            | selectattr(
-                'name',
-                'in',
-                eda_monitor_name_filter
-              )
-            | list
+            _eda_org_scoped | selectattr('name', 'in', eda_monitor_name_filter) | list
             if (eda_monitor_name_filter | length) > 0
-            else (eda_activation_list.activations | default([]))
+            else _eda_org_scoped
           }}
 
     - name: Warn when named activations were not found
+      vars:
+        _eda_missing: >-
+          {{
+            eda_monitor_name_filter
+            | difference(eda_monitor_activations | map(attribute='name') | list)
+          }}
       when:
         - eda_monitor_name_filter | length > 0
-        - (
-            eda_monitor_name_filter
-            | difference(
-                eda_monitor_activations | map(attribute='name') | list
-              )
-            | length
-          ) > 0
+        - _eda_missing | length > 0
       ansible.builtin.debug:
         msg: >-
-          Activation name(s) not found:
-          {{
-            eda_monitor_name_filter
-            | difference(
-                eda_monitor_activations | map(attribute='name') | list
-              )
-            | join(', ')
-          }}
+          Activation name(s) not found{{ ' in organization ' ~ organization_name if (eda_monitor_org_id | int) > 0 else '' }}:
+          {{ _eda_missing | join(', ') }}
 
-    - name: Classify each activation
+    - name: Compute loop / stuck detection cut-off times (UTC)
       ansible.builtin.set_fact:
-        eda_monitor_classified: "{{ eda_monitor_classified | default([]) + [_eda_row] }}"
-      vars:
-        _eda_status: "{{ (_eda_act.status | default('unknown') | string | lower) }}"
-        _eda_enabled: "{{ _eda_act.is_enabled | default(false) | bool }}"
-        _eda_bucket: >-
-          {{
-            'disabled'
-            if not (_eda_enabled | bool)
-            else (
-              'healthy'
-              if (_eda_status in eda_monitor_healthy)
-              else 'unhealthy'
-            )
-          }}
-        _eda_row:
-          name: "{{ _eda_act.name }}"
-          status: "{{ _eda_act.status | default('unknown') }}"
-          status_message: "{{ _eda_act.status_message | default('') }}"
-          is_enabled: "{{ _eda_enabled | bool }}"
-          restart_count: "{{ _eda_act.restart_count | default(0) }}"
-          bucket: "{{ _eda_bucket }}"
-          organization_id: "{{ _eda_act.organization_id | default('') }}"
-      loop: "{{ eda_monitor_activations }}"
+        _eda_now_epoch: "{{ now().timestamp() | int }}"
+        eda_loop_cutoff: >-
+          {{ '%Y-%m-%dT%H:%M:%S' | strftime((now().timestamp() | int) - (eda_loop_window_minutes | int) * 60, utc=true) }}
+        eda_stuck_cutoff: >-
+          {{ '%Y-%m-%dT%H:%M:%S' | strftime((now().timestamp() | int) - (eda_stuck_minutes | int) * 60, utc=true) }}
+
+    - name: Fetch start history (activation instances) for enabled activations
+      when: eda_loop_detection | bool
+      ansible.builtin.uri:
+        # Newest first (RulebookProcess ordering is -started_at); one page is plenty.
+        url: "{{ eda_api_base }}/activations/{{ _eda_act.id }}/instances/?page_size={{ eda_page_size | int }}"
+        method: GET
+      register: _eda_instances
+      failed_when: false
+      loop: "{{ eda_monitor_activations | selectattr('is_enabled', 'equalto', true) | list }}"
       loop_control:
         loop_var: _eda_act
         label: "{{ _eda_act.name }}"
 
-    - name: Ensure classification list exists when no activations are in scope
-      when: eda_monitor_classified is not defined
+    - name: Index start history by activation id
       ansible.builtin.set_fact:
-        eda_monitor_classified: []
+        eda_monitor_instances: >-
+          {{
+            eda_monitor_instances | default({})
+            | combine({
+                (_eda_inst._eda_act.id | string): (
+                  _eda_inst.json.results | default([])
+                  if (_eda_inst.status | default(0)) == 200 else []
+                )
+              })
+          }}
+      loop: "{{ _eda_instances.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+      loop_control:
+        loop_var: _eda_inst
+        label: "{{ _eda_inst._eda_act.name }}"
+
+    - name: Classify each activation
+      ansible.builtin.set_fact:
+        eda_monitor_classified: >-
+          {{
+            eda_monitor_classified | default([])
+            + [{
+                'id': _eda_act.id,
+                'name': _eda_act.name,
+                'status': _eda_act.status | default('unknown'),
+                'status_message': _eda_act.status_message | default('', true),
+                'is_enabled': _eda_enabled,
+                'restart_count': _eda_act.restart_count | default(0),
+                'restart_policy': _eda_act.restart_policy | default(''),
+                'organization_id': _eda_act.organization_id | default(''),
+                'recent_starts': _eda_recent_starts | int,
+                'last_start': _eda_last_start,
+                'looping': _eda_looping | bool,
+                'stuck': _eda_stuck | bool,
+                'bucket': (
+                  'disabled' if not _eda_enabled
+                  else 'unhealthy' if not _eda_healthy_status
+                  else 'looping' if (_eda_looping | bool)
+                  else 'stuck' if (_eda_stuck | bool)
+                  else 'healthy'
+                )
+              }]
+          }}
+      vars:
+        _eda_enabled: "{{ _eda_act.is_enabled | default(false) | bool }}"
+        _eda_status_l: "{{ _eda_act.status | default('unknown') | string | lower }}"
+        _eda_healthy_status: "{{ _eda_status_l in eda_monitor_healthy }}"
+        _eda_starts: >-
+          {{
+            eda_monitor_instances | default({})
+            | dict2items | selectattr('key', 'equalto', _eda_act.id | string)
+            | map(attribute='value') | first | default([])
+            | map(attribute='started_at') | select('string') | list
+          }}
+        _eda_recent_starts: "{{ _eda_starts | select('ge', eda_loop_cutoff) | list | length }}"
+        _eda_last_start: "{{ _eda_starts | max | default('', true) }}"
+        # EDA retries a failing activation 5x then gives up, but an activation with
+        # restart_policy "always" whose rulebook exits cleanly restarts forever.
+        _eda_looping: >-
+          {{ (eda_loop_detection | bool) and (_eda_recent_starts | int) >= (eda_loop_max_starts | int) }}
+        # starting/pending for longer than eda_stuck_minutes (e.g. no worker capacity).
+        _eda_stuck: >-
+          {{
+            _eda_status_l in ['starting', 'pending']
+            and (
+              (_eda_last_start if (_eda_last_start | length) > 0 else (_eda_act.modified_at | default('')))
+              | string
+            ) is truthy
+            and (
+              (_eda_last_start if (_eda_last_start | length) > 0 else (_eda_act.modified_at | default('')))
+              | string
+            ) < eda_stuck_cutoff
+          }}
+      loop: "{{ eda_monitor_activations }}"
+      loop_control:
+        loop_var: _eda_act
+        label: "{{ _eda_act.name }} ({{ _eda_act.status | default('unknown') }})"
 
     - name: Split classification buckets
       ansible.builtin.set_fact:
         eda_monitor_healthy_list: >-
-          {{ eda_monitor_classified | selectattr('bucket', 'equalto', 'healthy') | list }}
+          {{ eda_monitor_classified | default([]) | selectattr('bucket', 'equalto', 'healthy') | list }}
         eda_monitor_unhealthy_list: >-
-          {{ eda_monitor_classified | selectattr('bucket', 'equalto', 'unhealthy') | list }}
+          {{ eda_monitor_classified | default([]) | selectattr('bucket', 'equalto', 'unhealthy') | list }}
+        eda_monitor_stuck_list: >-
+          {{ eda_monitor_classified | default([]) | selectattr('bucket', 'equalto', 'stuck') | list }}
+        eda_monitor_looping_list: >-
+          {{ eda_monitor_classified | default([]) | selectattr('looping') | list }}
+        eda_monitor_alert_only_list: >-
+          {{ eda_monitor_classified | default([]) | selectattr('bucket', 'equalto', 'looping') | list }}
         eda_monitor_disabled_list: >-
-          {{ eda_monitor_classified | selectattr('bucket', 'equalto', 'disabled') | list }}
+          {{ eda_monitor_classified | default([]) | selectattr('bucket', 'equalto', 'disabled') | list }}
+        eda_monitor_changes: []
+
+    - name: Build remediation target list
+      ansible.builtin.set_fact:
+        # Looping activations whose status still looks healthy are NOT restarted:
+        # EDA is already cycling them, so another restart would not help.
         eda_monitor_remediate: >-
           {{
-            (
-              eda_monitor_classified
-              | selectattr('bucket', 'equalto', 'unhealthy')
-              | list
-            )
-            + (
-              eda_monitor_classified
-              | selectattr('bucket', 'equalto', 'disabled')
-              | list
-              if (eda_restart_disabled | bool)
-              else []
-            )
+            eda_monitor_unhealthy_list
+            + eda_monitor_stuck_list
+            + (eda_monitor_disabled_list if (eda_restart_disabled | bool) else [])
           }}
-        eda_monitor_changes: []
 
     - name: Show monitor summary before remediation
       ansible.builtin.debug:
         msg:
+          - "EDA API: {{ eda_api_base }}"
+          - "Activations listed: {{ eda_activation_list | length }}"
           - "Activations in scope: {{ eda_monitor_activations | length }}"
           - "Healthy (no action): {{ eda_monitor_healthy_list | length }}"
           - "Unhealthy (enabled, not healthy status): {{ eda_monitor_unhealthy_list | length }}"
+          - "Stuck starting/pending > {{ eda_stuck_minutes }}m: {{ eda_monitor_stuck_list | length }}"
+          - "Restart-looping (>= {{ eda_loop_max_starts }} starts in {{ eda_loop_window_minutes }}m): {{ eda_monitor_looping_list | length }}"
+          - "  of which alert-only (still cycling, not restarted): {{ eda_monitor_alert_only_list | length }}"
           - "Disabled (skipped unless eda_restart_disabled): {{ eda_monitor_disabled_list | length }}"
           - "Remediation targets: {{ eda_monitor_remediate | length }}"
           - "Dry run: {{ dry_run | bool }}"
@@ -181,9 +438,27 @@
         loop_var: _remediate_item
         label: "{{ _remediate_item.name }} ({{ _remediate_item.status }})"
 
+    - name: Count remediation outcomes
+      ansible.builtin.set_fact:
+        eda_monitor_problem_names: >-
+          {{
+            (
+              eda_monitor_changes
+              | selectattr('result', 'in', ['failed', 'unverified'])
+              | map(attribute='name') | list
+            )
+            + (eda_monitor_alert_only_list | map(attribute='name') | list)
+          }}
+        eda_monitor_actioned_count: >-
+          {{ eda_monitor_changes | selectattr('result', 'in', ['changed', 'failed', 'unverified']) | list | length }}
+
+    - name: Derive notification counters
+      ansible.builtin.set_fact:
+        eda_monitor_problem_count: "{{ eda_monitor_problem_names | length }}"
+
     - name: Render status report
       ansible.builtin.set_fact:
-        eda_monitor_report_body: "{{ lookup('template', 'templates/report.txt.j2') }}"
+        eda_monitor_report_body: "{{ lookup('ansible.builtin.template', 'templates/report.txt.j2') }}"
 
     - name: Show change report
       ansible.builtin.debug:
@@ -194,21 +469,11 @@
         eda_monitor_email_needed: >-
           {{
             (not (dry_run | bool))
-            and (mail_to | default('') | length) > 0
-            and (smtp_host | default('') | length) > 0
+            and (mail_to | default('', true) | length) > 0
+            and (smtp_host | default('', true) | length) > 0
             and (
-              (
-                eda_monitor_changes
-                | selectattr('result', 'equalto', 'changed')
-                | list
-                | length
-              ) > 0
-              or (
-                eda_monitor_changes
-                | selectattr('result', 'equalto', 'failed')
-                | list
-                | length
-              ) > 0
+              (eda_monitor_actioned_count | int) > 0
+              or (eda_monitor_looping_list | length) > 0
             )
           }}
 
@@ -217,38 +482,28 @@
       community.general.mail:
         host: "{{ smtp_host }}"
         port: "{{ smtp_port | int }}"
-        username: >-
-          {{
-            smtp_username
-            if (smtp_username | default('') | length) > 0
-            else omit
-          }}
-        password: >-
-          {{
-            smtp_password
-            if (smtp_password | default('') | length) > 0
-            else omit
-          }}
+        username: "{{ smtp_username if (smtp_username | default('', true) | length) > 0 else omit }}"
+        password: "{{ smtp_password if (smtp_password | default('', true) | length) > 0 else omit }}"
         to: "{{ mail_to }}"
-        from: "{{ mail_from if (mail_from | default('') | length) > 0 else mail_to }}"
-        cc: >-
+        # Fall back to the first recipient when no From was given.
+        from: >-
           {{
-            mail_cc
-            if (mail_cc | default('') | length) > 0
-            else omit
+            mail_from
+            if (mail_from | default('', true) | length) > 0
+            else (mail_to | split(',') | first | trim)
           }}
-        subject: "{{ mail_subject }}"
+        cc: "{{ mail_cc if (mail_cc | default('', true) | length) > 0 else omit }}"
+        subject: >-
+          {{
+            mail_subject
+            ~ (' (' ~ eda_monitor_problem_count ~ ' need attention)' if (eda_monitor_problem_count | int) > 0 else '')
+          }}
         body: "{{ eda_monitor_report_body }}"
         subtype: plain
         secure: >-
           {{
-            'starttls'
-            if (smtp_use_tls | bool) and not (smtp_use_ssl | bool)
-            else (
-              'never'
-              if not (smtp_use_tls | bool) and not (smtp_use_ssl | bool)
-              else 'always'
-            )
+            'always' if (smtp_use_ssl | bool)
+            else ('starttls' if (smtp_use_tls | bool) else 'never')
           }}
 
     - name: Note when email was skipped
@@ -259,11 +514,18 @@
             'Email skipped: dry run.'
             if (dry_run | bool)
             else (
-              'Email skipped: no remediations applied.'
-              if (
-                (eda_monitor_changes | selectattr('result', 'equalto', 'changed') | list | length) == 0
-                and (eda_monitor_changes | selectattr('result', 'equalto', 'failed') | list | length) == 0
-              )
+              'Email skipped: no remediations applied and no loops detected.'
+              if (eda_monitor_actioned_count | int) == 0 and (eda_monitor_looping_list | length) == 0
               else 'Email skipped: set mail_to and smtp_host to enable notifications.'
             )
           }}
+
+    - name: Fail the job when activations are still broken or looping
+      when:
+        - eda_fail_on_problems | bool
+        - (eda_monitor_problem_count | int) > 0
+      ansible.builtin.fail:
+        msg: >-
+          {{ eda_monitor_problem_count }} activation(s) need attention
+          (remediation failed, not running after restart, or restart-looping):
+          {{ eda_monitor_problem_names | join(', ') }}

@@ -411,9 +411,10 @@ controller_templates:
   # ---------------------------------------------------------------------------
   - name: "Demo | EDA Activation Monitor"
     description: >-
-      List EDA rulebook activations (all or selected), restart enabled ones that
-      are not healthy, and email a status report only when remediations were
-      applied. Pair with the Hourly schedule for weekend Azure maintenance gaps.
+      List EDA rulebook activations (all or selected) via the EDA REST API,
+      restart enabled ones that are unhealthy or stuck starting, flag restart
+      loops, and email a status report only when something was remediated or
+      is looping. Pair with the Hourly schedule for weekend Azure maintenance gaps.
     organization: "{{ playground_org_name }}"
     project: "{{ playground_project_name }}"
     playbook: demos/eda-activation-monitor/playbook-aap.yml
@@ -438,8 +439,8 @@ controller_templates:
           default: ""
         - question_name: Organization name
           question_description: >-
-            Optional. Passed to ansible.eda restart lookups when activation
-            names are not unique across organizations.
+            Optional. Only monitor activations in this EDA organization
+            (useful when activation names repeat across organizations).
           variable: organization_name
           type: text
           required: false
@@ -447,6 +448,7 @@ controller_templates:
         - question_name: Dry run
           question_description: >-
             Report only — do not restart activations and do not send email.
+            Loop/stuck detection still runs and is shown in the job output.
           variable: dry_run
           type: multiplechoice
           required: false
@@ -467,8 +469,8 @@ controller_templates:
             - "false"
         - question_name: Mail to
           question_description: >-
-            Recipient(s) for the remediation report. Leave blank to skip email
-            even when changes are made. No email is sent when nothing changed.
+            Recipient(s) for the report. Leave blank to skip email. Email is
+            sent only when a remediation ran or a restart loop was detected.
           variable: mail_to
           type: text
           required: false

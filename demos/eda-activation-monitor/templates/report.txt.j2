@@ -1,15 +1,22 @@
 EDA rulebook activation monitor report
-Generated: {{ ansible_date_time.iso8601 | default('n/a') }}
-Controller: {{ aap_hostname | default(lookup('env', 'AAP_HOSTNAME') | default(lookup('env', 'CONTROLLER_HOST') | default('n/a'), true), true) }}
-Dry run: {{ dry_run | bool }}
+Generated: {{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}
+EDA API:   {{ eda_api_base }}
+{% if (eda_monitor_org_id | int) > 0 %}
+Org scope: {{ organization_name }} (id {{ eda_monitor_org_id }})
+{% endif %}
+Dry run:   {{ dry_run | bool }}
 
 Summary
 -------
-In scope:  {{ eda_monitor_activations | length }}
-Healthy:   {{ eda_monitor_healthy_list | length }}
-Unhealthy: {{ eda_monitor_unhealthy_list | length }}
-Disabled:  {{ eda_monitor_disabled_list | length }}
-Changes:   {{ eda_monitor_changes | length }}
+In scope:     {{ eda_monitor_activations | length }}
+Healthy:      {{ eda_monitor_healthy_list | length }}
+Unhealthy:    {{ eda_monitor_unhealthy_list | length }}
+Stuck:        {{ eda_monitor_stuck_list | length }} (starting/pending > {{ eda_stuck_minutes }}m)
+Looping:      {{ eda_monitor_looping_list | length }} (>= {{ eda_loop_max_starts }} starts in {{ eda_loop_window_minutes }}m{{ '' if (eda_loop_detection | bool) else ', detection off' }})
+Disabled:     {{ eda_monitor_disabled_list | length }}
+Remediations: {{ eda_monitor_changes | length }}
+Need attention: {{ eda_monitor_problem_count }}{% if eda_monitor_problem_count | int > 0 %} ({{ eda_monitor_problem_names | join(', ') }}){% endif %}
+
 
 Remediations
 ------------
@@ -17,7 +24,30 @@ Remediations
 (none)
 {% else %}
 {% for c in eda_monitor_changes %}
-- {{ c.name }} | prior_status={{ c.status }} | action={{ c.action }} | result={{ c.result }}{% if c.msg | default('') %} | {{ c.msg }}{% endif %}
+- {{ c.name }} (id {{ c.id }}) | prior_status={{ c.status }} | action={{ c.action }} | result={{ c.result }}{% if c.post_status %} | now={{ c.post_status }}{% endif %}{% if c.msg %} | {{ c.msg }}{% endif %}
+
+{% endfor %}
+{% endif %}
+
+Restart loops (EDA keeps restarting these)
+------------------------------------------
+{% if eda_monitor_looping_list | length == 0 %}
+(none)
+{% else %}
+{% for a in eda_monitor_looping_list %}
+- {{ a.name }} | {{ a.status }} | starts_last_{{ eda_loop_window_minutes }}m={{ a.recent_starts }} | last_start={{ a.last_start }} | policy={{ a.restart_policy }} | {{ 'ALERT ONLY - still cycling, not restarted' if a.bucket == 'looping' else 'restarted (was ' ~ a.status ~ ')' }}{% if a.status_message %} | {{ a.status_message }}{% endif %}
+
+{% endfor %}
+{% endif %}
+
+Stuck starting/pending (restarted)
+----------------------------------
+{% if eda_monitor_stuck_list | length == 0 %}
+(none)
+{% else %}
+{% for a in eda_monitor_stuck_list %}
+- {{ a.name }} | {{ a.status }} since {{ a.last_start | default('?', true) }}{% if a.status_message %} | {{ a.status_message }}{% endif %}
+
 {% endfor %}
 {% endif %}
 
@@ -37,11 +67,12 @@ Unhealthy (before remediation)
 (none)
 {% else %}
 {% for a in eda_monitor_unhealthy_list %}
-- {{ a.name }} | {{ a.status }}{% if a.status_message %} | {{ a.status_message }}{% endif %}
+- {{ a.name }} | {{ a.status }} | restarts={{ a.restart_count }}{% if a.status_message %} | {{ a.status_message }}{% endif %}
+
 {% endfor %}
 {% endif %}
 
-Disabled (skipped unless eda_restart_disabled)
+Disabled ({{ 'remediated: eda_restart_disabled=true' if (eda_restart_disabled | bool) else 'skipped unless eda_restart_disabled' }})
 ----------------------------------------------
 {% if eda_monitor_disabled_list | length == 0 %}
 (none)

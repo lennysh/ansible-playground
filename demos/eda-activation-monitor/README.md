@@ -4,32 +4,47 @@ Customer scenario: Azure (or other) platform maintenance stops Event-Driven Ansi
 **rulebook activations** overnight or over a weekend. Nobody notices until Monday.
 This demo is a **scheduled Controller job** that:
 
-1. Lists activations (all, or a surveyed name list)
+1. Lists activations through the EDA REST API (all, or a surveyed name list,
+   optionally scoped to one organization), following pagination
 2. Treats enabled activations whose status is not healthy (`running` / `pending` /
-   `starting` by default) as needing remediation
-3. Restarts them via `ansible.eda.rulebook_activation` (`restart: true`)
-4. Emails a status report **only when remediations were applied** (or failed) —
-   healthy-only runs stay quiet
+   `starting` by default), **or** that have sat in `starting`/`pending` too long,
+   as needing remediation
+3. Restarts them (`POST /api/eda/v1/activations/{id}/restart/`) and waits until
+   they report `running`
+4. Reads each activation's start history to catch **restart loops**. An
+   activation with `restart_policy: always` whose rulebook keeps exiting is
+   restarted by EDA forever and looks healthy most of the time. These are
+   reported rather than restarted.
+5. Emails a status report **only when remediations ran or a loop was found**, and
+   fails the job if anything still needs attention. Healthy-only runs stay quiet.
+
+**How it works, endpoint by endpoint, plus EDA's own restart limits:** see
+[HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 ```mermaid
 flowchart LR
   SCH[AAP schedule] --> JT[Demo | EDA Activation Monitor]
-  JT --> INFO[ansible.eda.rulebook_activation_info]
-  INFO --> DEC{Enabled and not healthy?}
-  DEC -->|no| OK[Report only]
-  DEC -->|yes| RST[restart: true]
-  RST --> MAIL{Changes?}
+  JT --> LIST[GET /activations/ paginated]
+  LIST --> HIST[GET /activations/id/instances/]
+  HIST --> DEC{Classify}
+  DEC -->|healthy| OK[Report only]
+  DEC -->|unhealthy / stuck| RST[POST restart + poll until running]
+  DEC -->|looping, status looks fine| ALERT[Alert only]
+  RST --> MAIL{Remediated or looping?}
+  ALERT --> MAIL
   MAIL -->|yes + SMTP configured| SMTP[community.general.mail]
   MAIL -->|no| QUIET[No email]
+  SMTP --> FAIL{Anything still broken?}
+  FAIL -->|yes| JOBFAIL[Job fails → AAP notifications]
 ```
 
 ## Requirements
 
 | Need | Notes |
 |------|--------|
-| AAP 2.5+ Platform Gateway | `ansible.eda` through Gateway needs an **OAuth token** (username/password is not supported via Gateway) |
-| `ansible.eda` ≥ 2.7 | `restart` on `rulebook_activation`; install via project `collections/requirements.yml` or EE |
-| `community.general` | `mail` module for SMTP notifications |
+| AAP 2.5+ Platform Gateway (or AAP 2.4 EDA server via `eda_hostname`) | OAuth token preferred; basic auth is used only when no token is set |
+| Token permissions | Read activations; restart/enable on the ones you want remediated |
+| `community.general` | `mail` module for SMTP notifications (no `ansible.eda` collection needed) |
 | Existing rulebook activations | Something to monitor (see [eda-playground](https://github.com/lennysh/eda-playground)) |
 
 ## How to run (CLI)
@@ -39,7 +54,7 @@ cd demos/eda-activation-monitor
 ansible-galaxy collection install -r collections/requirements.yml
 
 export AAP_HOSTNAME=https://aap.example.com
-export AAP_TOKEN='...'   # OAuth token
+export AAP_TOKEN='...'   # OAuth token (CONTROLLER_HOST / CONTROLLER_OAUTH_TOKEN also work)
 
 # All activations; dry-run (no restart, no email)
 ansible-playbook playbook.yml -e dry_run=true
@@ -67,16 +82,26 @@ Attach the playground **AAP Credential** (token). Inventory is localhost.
 | Variable | Purpose |
 |----------|---------|
 | `activation_names_text` | Blank = all activations; otherwise one name per line (commas OK) |
-| `organization_name` | Optional org for restart lookups when names collide |
+| `organization_name` | Optional: only activations in this EDA organization |
 | `dry_run` | `true` / `false` — report only |
 | `eda_restart_disabled` | Also enable intentionally disabled activations |
-| `mail_to` / `mail_from` / `mail_subject` | Notification recipients (email only when changes) |
+| `mail_to` / `mail_from` / `mail_subject` | Notification recipients (email only when remediated / looping) |
 | `smtp_host` / `smtp_port` / `smtp_username` / `smtp_password` | SMTP relay |
 | `smtp_use_tls` | STARTTLS (default `true`) |
 
-Healthy statuses default to `running`, `pending`, `starting`. Override with
-`eda_healthy_statuses` as a list if your EDA build uses additional transitional
-statuses you want to leave alone.
+Extra vars only (not in the survey; defaults shown):
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `eda_healthy_statuses` | `[running, pending, starting]` | Statuses that are left alone |
+| `eda_verify_restart` / `eda_verify_retries` / `eda_verify_delay` | `true` / `12` / `10` | Poll until `running` after restart |
+| `eda_loop_detection` | `true` | Read start history to detect loops |
+| `eda_loop_window_minutes` / `eda_loop_max_starts` | `60` / `4` | ≥ N starts in the window = looping |
+| `eda_stuck_minutes` | `15` | `starting`/`pending` longer than this = stuck → restart |
+| `eda_force_restart` | `false` | Send `?force=true` (restart `workers offline` on podman installs) |
+| `eda_fail_on_problems` | `true` | Fail the job when anything still needs attention |
+| `smtp_use_ssl` | `false` | Implicit TLS (port 465); takes precedence over `smtp_use_tls` |
+| `eda_hostname` | — | AAP 2.4: standalone EDA server URL |
 
 ### Schedule
 
@@ -91,14 +116,24 @@ weekends in the UI under the job template’s **Schedules** tab, or edit
 |-----------|--------|
 | All monitored activations healthy | No |
 | Dry run | No |
-| Restart / enable succeeded or failed | Yes (if `mail_to` + `smtp_host` set) |
-| Changes made but SMTP not configured | No — job still succeeds; debug notes the skip |
+| Restart / enable succeeded, failed, or didn't reach `running` | Yes (if `mail_to` + `smtp_host` set) |
+| Restart loop detected | Yes, on every run until it stops looping |
+| Changes made but SMTP not configured | No — debug notes the skip |
+
+### Job status
+
+The job **fails** (after the report and email) when a remediation failed, a
+restarted activation wasn't `running` within the verify window, or an
+activation is looping. Attach an AAP failure notification to the job template
+to get alerted even without SMTP. Set `eda_fail_on_problems: false` to always
+succeed.
 
 ## Layout
 
 ```text
 demos/eda-activation-monitor/
 ├── README.md
+├── HOW_IT_WORKS.md          # endpoints, decision logic, EDA restart behaviour
 ├── playbook.yml
 ├── playbook-aap.yml
 ├── collections/requirements.yml
@@ -110,5 +145,5 @@ demos/eda-activation-monitor/
 ## Related
 
 - [eda-playground](https://github.com/lennysh/eda-playground) — sample rulebooks / activations
-- [ansible.eda.rulebook_activation_info](https://docs.ansible.com/projects/ansible-eda/rulebook_activation_info_module.html)
-- [ansible.eda.rulebook_activation](https://docs.ansible.com/projects/ansible-eda/rulebook_activation_module.html) (`restart: true`)
+- [HOW_IT_WORKS.md](HOW_IT_WORKS.md) — API endpoints and decision logic
+- [eda-server](https://github.com/ansible/eda-server) — `ActivationManager` restart policy / limits

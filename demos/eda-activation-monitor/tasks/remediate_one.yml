@@ -1,87 +1,105 @@
 ---
-# Restart one enabled activation, or enable one disabled activation.
-# Expects: _remediate_item, organization_name (optional), dry_run
-- name: Remediate activation {{ _remediate_item.name }}
-  when: not (dry_run | bool)
-  block:
-    - name: Restart enabled unhealthy activation
-      when: _remediate_item.is_enabled | bool
-      ansible.eda.rulebook_activation:
-        name: "{{ _remediate_item.name }}"
-        organization_name: >-
-          {{
-            organization_name
-            if (organization_name | default('') | length) > 0
-            else omit
-          }}
-        restart: true
-      register: _eda_restart
-      failed_when: false
-
-    - name: Enable disabled activation
-      when: not (_remediate_item.is_enabled | bool)
-      ansible.eda.rulebook_activation:
-        name: "{{ _remediate_item.name }}"
-        organization_name: >-
-          {{
-            organization_name
-            if (organization_name | default('') | length) > 0
-            else omit
-          }}
-        state: enabled
-      register: _eda_enable
-      failed_when: false
-
-    - name: Record restart outcome
-      when: _remediate_item.is_enabled | bool
-      ansible.builtin.set_fact:
-        eda_monitor_changes: >-
-          {{
-            (eda_monitor_changes | default([]))
-            + [{
-                'name': _remediate_item.name,
-                'status': _remediate_item.status,
-                'is_enabled': _remediate_item.is_enabled,
-                'action': 'restarted' if not (_eda_restart.failed | default(false)) else 'restart_failed',
-                'result': (
-                  'failed' if (_eda_restart.failed | default(false))
-                  else ('changed' if (_eda_restart.changed | default(false)) else 'ok')
-                ),
-                'msg': _eda_restart.msg | default('')
-              }]
-          }}
-
-    - name: Record enable outcome
-      when: not (_remediate_item.is_enabled | bool)
-      ansible.builtin.set_fact:
-        eda_monitor_changes: >-
-          {{
-            (eda_monitor_changes | default([]))
-            + [{
-                'name': _remediate_item.name,
-                'status': _remediate_item.status,
-                'is_enabled': _remediate_item.is_enabled,
-                'action': 'enabled' if not (_eda_enable.failed | default(false)) else 'enable_failed',
-                'result': (
-                  'failed' if (_eda_enable.failed | default(false))
-                  else ('changed' if (_eda_enable.changed | default(false)) else 'ok')
-                ),
-                'msg': _eda_enable.msg | default('')
-              }]
-          }}
-
+# Restart one enabled activation, or enable one disabled activation, then
+# (optionally) poll until it reports "running".
+# Expects: _remediate_item (classified row with id), eda_api_base, dry_run,
+#          eda_verify_restart / eda_verify_retries / eda_verify_delay
 - name: Record dry-run preview for {{ _remediate_item.name }}
   when: dry_run | bool
   ansible.builtin.set_fact:
     eda_monitor_changes: >-
       {{
-        (eda_monitor_changes | default([]))
+        eda_monitor_changes
         + [{
             'name': _remediate_item.name,
+            'id': _remediate_item.id,
             'status': _remediate_item.status,
-            'is_enabled': _remediate_item.is_enabled,
+            'post_status': '',
             'action': 'would_restart' if (_remediate_item.is_enabled | bool) else 'would_enable',
             'result': 'dry_run',
             'msg': ''
           }]
       }}
+
+- name: Remediate activation {{ _remediate_item.name }}
+  when: not (dry_run | bool)
+  vars:
+    # POST /activations/{id}/restart/ for enabled ones, /enable/ for disabled ones.
+    _eda_action: "{{ 'restart' if (_remediate_item.is_enabled | bool) else 'enable' }}"
+  block:
+    - name: POST restart or enable for {{ _remediate_item.name }}
+      ansible.builtin.uri:
+        # ?force=true lets a restart proceed while the activation is in
+        # "workers offline" (podman deployments return 409 otherwise).
+        url: >-
+          {{ eda_api_base }}/activations/{{ _remediate_item.id }}/{{ _eda_action }}/{{
+          '?force=true' if (eda_force_restart | bool) and _eda_action == 'restart' else '' }}
+        method: POST
+        status_code: [200, 201, 202, 204]
+      register: _eda_action_result
+      failed_when: false
+      changed_when: _eda_action_result.status in [200, 201, 202, 204]
+
+    - name: Initialise outcome for {{ _remediate_item.name }}
+      ansible.builtin.set_fact:
+        _eda_accepted: "{{ _eda_action_result.status in [200, 201, 202, 204] }}"
+        _eda_post_status: ""
+        _eda_verified: false
+
+    - name: Wait for activation to report running - {{ _remediate_item.name }}
+      when:
+        - _eda_accepted | bool
+        - eda_verify_restart | bool
+      block:
+        - name: Poll activation status
+          ansible.builtin.uri:
+            url: "{{ eda_api_base }}/activations/{{ _remediate_item.id }}/"
+            method: GET
+          register: _eda_verify
+          until: (_eda_verify.json.status | default('') | lower) == 'running'
+          retries: "{{ eda_verify_retries | int }}"
+          delay: "{{ eda_verify_delay | int }}"
+
+        - name: Mark activation verified
+          ansible.builtin.set_fact:
+            _eda_post_status: "{{ _eda_verify.json.status }}"
+            _eda_verified: true
+      rescue:
+        - name: Capture last seen status after timeout
+          ansible.builtin.set_fact:
+            _eda_post_status: "{{ _eda_verify.json.status | default('unknown') }}"
+            _eda_verified: false
+
+    - name: Record remediation outcome for {{ _remediate_item.name }}
+      ansible.builtin.set_fact:
+        eda_monitor_changes: >-
+          {{
+            eda_monitor_changes
+            + [{
+                'name': _remediate_item.name,
+                'id': _remediate_item.id,
+                'status': _remediate_item.status,
+                'post_status': _eda_post_status,
+                'action': (
+                  ('restarted' if _eda_action == 'restart' else 'enabled')
+                  if (_eda_accepted | bool)
+                  else _eda_action ~ '_failed'
+                ),
+                'result': (
+                  'failed' if not (_eda_accepted | bool)
+                  else (
+                    'changed' if ((_eda_verified | bool) or not (eda_verify_restart | bool))
+                    else 'unverified'
+                  )
+                ),
+                'msg': (
+                  ''
+                  if (_eda_accepted | bool) and ((_eda_verified | bool) or not (eda_verify_restart | bool))
+                  else (
+                    'HTTP ' ~ _eda_action_result.status ~ ': '
+                    ~ (_eda_action_result.json | default(_eda_action_result.msg | default('')) | string | truncate(300))
+                    if not (_eda_accepted | bool)
+                    else 'not running after ' ~ ((eda_verify_retries | int) * (eda_verify_delay | int)) ~ 's'
+                  )
+                )
+              }]
+          }}

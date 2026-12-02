@@ -1,8 +1,7 @@
 ---
-# ansible.eda talks to EDA / Platform Gateway (AAP 2.5+). Prefer an OAuth token.
-# community.general provides the mail module used for change notifications.
+# The playbook calls the EDA REST API directly with ansible.builtin.uri (no
+# ansible.eda modules needed — they do not paginate or scope by organization).
+# community.general provides the mail module used for notifications.
 collections:
-  - name: ansible.eda
-    version: ">=2.7.0"
   - name: community.general
     version: ">=8.0.0"

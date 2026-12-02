@@ -1,18 +1,22 @@
 ---
 # Copy to eda_activation_monitor.yml (gitignored) or pass with -e @...
 #
-# Auth (AAP 2.5+ Gateway — OAuth token required for ansible.eda through Gateway):
-#   aap_hostname: https://aap.example.com
-#   aap_token: '...'
-# Or export AAP_HOSTNAME / AAP_TOKEN (AAP Credential injects CONTROLLER_*).
+# Auth — extra vars here, or env vars (AAP_HOSTNAME + AAP_TOKEN), or the AAP
+# credential in a job template (injects CONTROLLER_HOST / CONTROLLER_OAUTH_TOKEN):
+# aap_hostname: https://aap.example.com
+# aap_token: '...'                 # preferred (Bearer)
+# aap_username: admin              # basic auth, used only when no token is set
+# aap_password: '...'
+# aap_validate_certs: true
+# eda_hostname: https://eda.example.com   # AAP 2.4 only: standalone EDA host
 
-# Blank = every rulebook activation; otherwise only these names:
+# Blank = every rulebook activation; otherwise only these exact names:
 activation_names: []
 # activation_names_text: |
 #   My Webhook Activation
 #   Support Assist Activation
 
-# Optional org hint for restart lookups (needed when names collide across orgs):
+# Only activations in this EDA organization:
 # organization_name: Default
 
 # Statuses considered healthy (enabled activations outside this list are restarted):
@@ -21,15 +25,30 @@ activation_names: []
 #   - pending
 #   - starting
 
-# dry_run: true          # report only — do not restart
-# eda_restart_disabled: false  # if true, also enable+restart intentionally disabled activations
+# dry_run: true                   # report only — no restart, no email
+# eda_restart_disabled: false     # true = also enable intentionally disabled activations
+# eda_force_restart: false        # true = ?force=true (restart "workers offline" on podman)
 
-# Email only when at least one restart (or enable) happened:
+# Post-restart verification (poll until status == running):
+# eda_verify_restart: true
+# eda_verify_retries: 12
+# eda_verify_delay: 10            # seconds; 12 x 10 = 2 min per activation
+
+# Restart-loop / stuck detection:
+# eda_loop_detection: true
+# eda_loop_window_minutes: 60
+# eda_loop_max_starts: 4          # >= this many starts in the window = looping
+# eda_stuck_minutes: 15           # starting/pending longer than this = stuck
+
+# eda_fail_on_problems: true      # fail the job when anything still needs attention
+
+# Email only when a remediation ran or a loop was detected:
 # mail_to: oncall@example.com
 # mail_from: aap-eda-monitor@example.com
-# mail_subject: "[AAP] EDA activation monitor — remediations"
+# mail_subject: "[AAP] EDA activation monitor — remediations applied"
 # smtp_host: smtp.example.com
 # smtp_port: 587
 # smtp_username: ""
 # smtp_password: ""
-# smtp_use_tls: true
+# smtp_use_tls: true              # STARTTLS
+# smtp_use_ssl: false             # implicit TLS (e.g. port 465); wins over smtp_use_tls
