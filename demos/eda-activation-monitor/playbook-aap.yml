@@ -1,7 +1,7 @@
 ---
 # AAP version — attach the Red Hat Ansible Automation Platform credential (it
-# injects CONTROLLER_HOST + CONTROLLER_OAUTH_TOKEN / CONTROLLER_USERNAME/PASSWORD,
-# which playbook.yml picks up). Survey vars feed the imported playbook; schedule
+# injects AAP_* / CONTROLLER_* env vars and aap_* extra vars, which playbook.yml
+# picks up). Survey vars feed the imported playbook; schedule
 # the JT hourly (or tighter) for weekend Azure maintenance gaps.
 - name: Monitor and remediate EDA rulebook activations (AAP)
   ansible.builtin.import_playbook: playbook.yml

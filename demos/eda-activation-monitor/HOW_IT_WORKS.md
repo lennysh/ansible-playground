@@ -30,11 +30,38 @@ collection 2.13) have gaps that matter for a monitor:
 |-----|---------------------|
 | `rulebook_activation_info` makes **one** GET with no pagination | "Monitor all" silently drops every activation past the first page |
 | `rulebook_activation` looks activations up **by name only**; `organization_name` is ignored for `restart` | Duplicate names across orgs fail with "expected one"; the org filter did nothing |
-| The modules never see `aap_hostname` / `aap_token` **extra vars**, and don't read `CONTROLLER_OAUTH_TOKEN` | `-e aap_token=...` was ignored. The token injected by the AAP credential wasn't used either. |
+| Module auth comes only from module params or env vars (`AAP_*` / `CONTROLLER_HOST`/`_TOKEN`, not `CONTROLLER_OAUTH_TOKEN`) | `-e aap_token=...` on the CLI was ignored. Inside AAP it works: the current AAP credential type also injects `AAP_HOSTNAME`/`AAP_TOKEN`. |
 | No access to `/activations/{id}/instances/` | No way to see restart loops |
 
 Calling the API directly lets the playbook paginate, filter by org id, act on
 activation **ids**, and read the start history.
+
+### What about `ansible.platform`?
+
+EDA content is being folded into the certified `ansible.platform` collection
+(checked against the public `ansible/ansible.platform` repo, Dec 2026):
+
+| | Latest release (`v2.7.20260930`) | `main` (unreleased) |
+|---|---|---|
+| EDA modules | none | `rulebook_activation` (restart / enable / disable), `rulebook_activation_copy`, … |
+| `rulebook_activation_info` | — | not ported |
+| Read-only lookup | `gateway_api`: paginates (`return_all`) and accepts full paths like `/api/eda/v1/activations/` | renamed `platform_api`, adds `service: eda` routing |
+| Restart by org / id | — | still looked up **by name only**, with `organization` ignored. A numeric `name` falls back to an id lookup. |
+| `?force=true` for `workers offline` | — | not exposed |
+| Start history (`/instances/`) | via the lookup only | via the lookup only |
+
+**AAP 2.6 matters here.** This demo must support AAP 2.6+. The 2.6 line of
+`ansible.platform` (`2.6.20250924` … `v2.6.20260930`) has **no EDA modules**,
+and its `gateway_api` lookup is Gateway-only: it calls `get_endpoint()` under
+`/api/gateway/` and its docs say other APIs are unsupported. The EDA-capable
+lookup only appears in the 2.7 line. Switching would raise the floor to the
+2.7 collection, with no guarantee it's supported against a 2.6 platform.
+
+The 2.7 lookup would fix pagination for the *read* side. But the restart/enable
+side keeps the name-only problem and is unreleased, and the lookup adds a
+dependency on a certified collection plus a subprocess per call. So the demo
+stays on `uri`. Revisit once `ansible.platform` ships the EDA modules with
+id/org-aware lookups.
 
 ## Authentication
 
@@ -47,9 +74,17 @@ The first non-empty value wins:
 | Basic auth (used only when there is no token) | `aap_username`/`aap_password`, `AAP_USERNAME`/`AAP_PASSWORD`, `CONTROLLER_USERNAME`/`CONTROLLER_PASSWORD` |
 | TLS verification | `aap_validate_certs`, `AAP_VALIDATE_CERTS`, `CONTROLLER_VERIFY_SSL`, default `true` |
 
+In a job template, the **Red Hat Ansible Automation Platform** credential
+injects `CONTROLLER_*`, `TOWER_*` and `AAP_*` env vars, plus `aap_hostname` /
+`aap_token` / … extra vars, so any of the rows above match.
+
 - A host without a scheme gets `https://`. A trailing `/` is stripped.
 - API base is `<host>/api/eda/v1`. On **AAP 2.5+** that's the Platform Gateway
   URL. On **AAP 2.4**, EDA is a separate server, so set `eda_hostname`.
+- **Supported platforms:** AAP 2.6+ is the target. Everything used here
+  (`/activations/`, `/instances/`, `/restart/`, `/enable/`, `/organizations/`)
+  exists in 2.5/2.6 EDA, and AAP 2.4 works via `eda_hostname`. Unknown query
+  params like `?force=true` are ignored by older EDA versions that lack them.
 - The token needs **read** on activations, plus **restart** / **enable** on any
   activations you want remediated. A Gateway OAuth token for a user with EDA
   admin (or activation-level) rights works.

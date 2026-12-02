@@ -2,7 +2,7 @@
 # Copy to eda_activation_monitor.yml (gitignored) or pass with -e @...
 #
 # Auth — extra vars here, or env vars (AAP_HOSTNAME + AAP_TOKEN), or the AAP
-# credential in a job template (injects CONTROLLER_HOST / CONTROLLER_OAUTH_TOKEN):
+# credential in a job template (injects AAP_* / CONTROLLER_* env + aap_* extra vars):
 # aap_hostname: https://aap.example.com
 # aap_token: '...'                 # preferred (Bearer)
 # aap_username: admin              # basic auth, used only when no token is set
